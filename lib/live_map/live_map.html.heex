@@ -423,261 +423,265 @@
     <%= render_slot(@style) %>
   </style>
 
-  <script
-    :if={assigns[:svg_tile_source?]}
-    :type={Phoenix.LiveView.ColocatedHook}
-    name=".SVGTile"
-    runtime
-    nonce={assigns[:script_csp_nonce]}
-  >
-    (() => {
-      const cacheName = "live-map-svg-tiles-v1"
-      const cachedAtHeader = "x-live-map-cached-at"
-      const svgNamespace = "http://www.w3.org/2000/svg"
-      const ariaIdReferences = new Set([
-        "aria-activedescendant",
-        "aria-controls",
-        "aria-describedby",
-        "aria-details",
-        "aria-errormessage",
-        "aria-flowto",
-        "aria-labelledby",
-        "aria-owns"
-      ])
+  <%!-- LiveView runs a script that it adds to the page only when the script is an
+  HTML element. In an SVG element, a script is an SVG element, so it needs the
+  foreign object. --%>
+  <foreignObject :if={assigns[:svg_tile_source?]} width="0" height="0">
+    <script
+      :type={Phoenix.LiveView.ColocatedHook}
+      name=".SVGTile"
+      runtime
+      nonce={assigns[:script_csp_nonce]}
+    >
+      (() => {
+        const cacheName = "live-map-svg-tiles-v1"
+        const cachedAtHeader = "x-live-map-cached-at"
+        const svgNamespace = "http://www.w3.org/2000/svg"
+        const ariaIdReferences = new Set([
+          "aria-activedescendant",
+          "aria-controls",
+          "aria-describedby",
+          "aria-details",
+          "aria-errormessage",
+          "aria-flowto",
+          "aria-labelledby",
+          "aria-owns"
+        ])
 
-      const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
-      const cacheDirectives = headers => {
-        const directives = new Map()
-        const value = headers.get("cache-control") || ""
+        const cacheDirectives = headers => {
+          const directives = new Map()
+          const value = headers.get("cache-control") || ""
 
-        for (const part of value.split(",")) {
-          const [rawName, rawValue] = part.trim().split("=", 2)
-          if (rawName) directives.set(rawName.toLowerCase(), rawValue)
+          for (const part of value.split(",")) {
+            const [rawName, rawValue] = part.trim().split("=", 2)
+            if (rawName) directives.set(rawName.toLowerCase(), rawValue)
+          }
+
+          return directives
         }
 
-        return directives
-      }
+        const cachePolicy = response => {
+          const directives = cacheDirectives(response.headers)
+          const maxAgeValue = (directives.get("max-age") || "").replace(/^"|"$/g, "")
+          const maxAge = Number.parseInt(maxAgeValue, 10)
+          const age = Number.parseInt(response.headers.get("age") || "0", 10)
+          const cachedAt = Number.parseInt(response.headers.get(cachedAtHeader) || "0", 10)
+          const noCache = directives.has("no-cache")
+          const noStore = directives.has("no-store")
+          const freshFor = Number.isFinite(maxAge) ? Math.max(0, maxAge - (Number.isFinite(age) ? age : 0)) : 0
 
-      const cachePolicy = response => {
-        const directives = cacheDirectives(response.headers)
-        const maxAgeValue = (directives.get("max-age") || "").replace(/^"|"$/g, "")
-        const maxAge = Number.parseInt(maxAgeValue, 10)
-        const age = Number.parseInt(response.headers.get("age") || "0", 10)
-        const cachedAt = Number.parseInt(response.headers.get(cachedAtHeader) || "0", 10)
-        const noCache = directives.has("no-cache")
-        const noStore = directives.has("no-store")
-        const freshFor = Number.isFinite(maxAge) ? Math.max(0, maxAge - (Number.isFinite(age) ? age : 0)) : 0
-
-        return {
-          fresh: !noCache && !noStore && cachedAt > 0 && Date.now() < cachedAt + freshFor * 1000,
-          storable: !noStore
-        }
-      }
-
-      const parseSVG = (text, signal) => {
-        signal.throwIfAborted()
-        const document = new DOMParser().parseFromString(text, "image/svg+xml")
-        const root = document.documentElement
-
-        if (!root || root.localName !== "svg" || root.namespaceURI !== svgNamespace || document.querySelector("parsererror")) {
-          throw new Error("LiveMap SVG tile response is not valid SVG")
-        }
-
-        return root
-      }
-
-      const openCache = async () => {
-        if (!("caches" in window) || !window.isSecureContext) return null
-
-        try {
-          return await window.caches.open(cacheName)
-        } catch (_error) {
-          return null
-        }
-      }
-
-      // The end of the download of the image of a tile: the same image in
-      // a new element shares the download, and is complete at once when
-      // the browser has it.
-      const imageDone = (href, signal) => new Promise(resolve => {
-        const probe = new Image()
-        probe.addEventListener("load", resolve, {once: true})
-        probe.addEventListener("error", resolve, {once: true})
-        signal.addEventListener("abort", resolve, {once: true})
-        probe.src = href
-        if (probe.complete) resolve()
-      })
-
-      // With an image of the tile in the page, the hook waits for the image,
-      // and takes its response from the HTTP cache: one download.
-      const fetchSVG = async (href, signal, image) => {
-        const request = new Request(new URL(href, document.baseURI), {credentials: "same-origin"})
-        const cache = await openCache()
-        signal.throwIfAborted()
-
-        let cachedResponse = null
-
-        if (cache) {
-          try {
-            cachedResponse = await cache.match(request)
-          } catch (_error) {
-            cachedResponse = null
+          return {
+            fresh: !noCache && !noStore && cachedAt > 0 && Date.now() < cachedAt + freshFor * 1000,
+            storable: !noStore
           }
         }
 
-        if (cachedResponse && cachePolicy(cachedResponse).fresh) {
-          const text = await cachedResponse.text()
-          return parseSVG(text, signal)
-        }
-
-        if (image) {
-          await imageDone(request.url, signal)
+        const parseSVG = (text, signal) => {
           signal.throwIfAborted()
+          const document = new DOMParser().parseFromString(text, "image/svg+xml")
+          const root = document.documentElement
+
+          if (!root || root.localName !== "svg" || root.namespaceURI !== svgNamespace || document.querySelector("parsererror")) {
+            throw new Error("LiveMap SVG tile response is not valid SVG")
+          }
+
+          return root
         }
 
-        const response = await fetch(request, {
-          cache: image ? "force-cache" : cachedResponse ? "no-cache" : "default",
-          signal
+        const openCache = async () => {
+          if (!("caches" in window) || !window.isSecureContext) return null
+
+          try {
+            return await window.caches.open(cacheName)
+          } catch (_error) {
+            return null
+          }
+        }
+
+        // The end of the download of the image of a tile: the same image in
+        // a new element shares the download, and is complete at once when
+        // the browser has it.
+        const imageDone = (href, signal) => new Promise(resolve => {
+          const probe = new Image()
+          probe.addEventListener("load", resolve, {once: true})
+          probe.addEventListener("error", resolve, {once: true})
+          signal.addEventListener("abort", resolve, {once: true})
+          probe.src = href
+          if (probe.complete) resolve()
         })
 
-        if (!response.ok) throw new Error(`LiveMap SVG tile request failed with ${response.status}`)
+        // With an image of the tile in the page, the hook waits for the image,
+        // and takes its response from the HTTP cache: one download.
+        const fetchSVG = async (href, signal, image) => {
+          const request = new Request(new URL(href, document.baseURI), {credentials: "same-origin"})
+          const cache = await openCache()
+          signal.throwIfAborted()
 
-        const text = await response.text()
-        const svg = parseSVG(text, signal)
+          let cachedResponse = null
 
-        if (cache) {
-          try {
-            const policy = cachePolicy(response)
-
-            if (policy.storable) {
-              const headers = new Headers(response.headers)
-              headers.set(cachedAtHeader, Date.now().toString())
-              const storedResponse = new Response(text, {
-                status: response.status,
-                statusText: response.statusText,
-                headers
-              })
-
-              await cache.put(request, storedResponse)
-            } else {
-              await cache.delete(request)
-            }
-          } catch (_error) {
-            // Cache Storage is an optimization; injection can continue without it.
-          }
-        }
-
-        signal.throwIfAborted()
-        return svg
-      }
-
-      const replaceFragmentReferences = (value, ids) => {
-        let result = value
-
-        for (const [oldId, newId] of ids) {
-          const escaped = escapeRegExp(oldId)
-          const urlPattern = new RegExp(`url\\(\\s*(["']?)#${escaped}\\1\\s*\\)`, "g")
-          result = result.replace(urlPattern, `url(#${newId})`)
-          if (result === `#${oldId}`) result = `#${newId}`
-        }
-
-        return result
-      }
-
-      const scopeSVG = (root, instanceId) => {
-        const prefix = `${instanceId.replace(/[^a-zA-Z0-9_-]/g, "-")}-`
-        const ids = new Map()
-        const identified = [root, ...root.querySelectorAll("[id]")].filter(element => element.hasAttribute("id"))
-
-        for (const element of identified) {
-          const oldId = element.getAttribute("id")
-          if (!oldId || ids.has(oldId)) continue
-          ids.set(oldId, `${prefix}${oldId}`)
-        }
-
-        for (const element of identified) {
-          const oldId = element.getAttribute("id")
-          if (ids.has(oldId)) element.setAttribute("id", ids.get(oldId))
-        }
-
-        const elements = [root, ...root.querySelectorAll("*")]
-
-        for (const element of elements) {
-          for (const attribute of [...element.attributes]) {
-            if (attribute.name === "id") continue
-
-            if (ariaIdReferences.has(attribute.name)) {
-              const value = attribute.value.split(/\s+/).map(id => ids.get(id) || id).join(" ")
-              element.setAttribute(attribute.name, value)
-            } else {
-              element.setAttribute(attribute.name, replaceFragmentReferences(attribute.value, ids))
+          if (cache) {
+            try {
+              cachedResponse = await cache.match(request)
+            } catch (_error) {
+              cachedResponse = null
             }
           }
+
+          if (cachedResponse && cachePolicy(cachedResponse).fresh) {
+            const text = await cachedResponse.text()
+            return parseSVG(text, signal)
+          }
+
+          if (image) {
+            await imageDone(request.url, signal)
+            signal.throwIfAborted()
+          }
+
+          const response = await fetch(request, {
+            cache: image ? "force-cache" : cachedResponse ? "no-cache" : "default",
+            signal
+          })
+
+          if (!response.ok) throw new Error(`LiveMap SVG tile request failed with ${response.status}`)
+
+          const text = await response.text()
+          const svg = parseSVG(text, signal)
+
+          if (cache) {
+            try {
+              const policy = cachePolicy(response)
+
+              if (policy.storable) {
+                const headers = new Headers(response.headers)
+                headers.set(cachedAtHeader, Date.now().toString())
+                const storedResponse = new Response(text, {
+                  status: response.status,
+                  statusText: response.statusText,
+                  headers
+                })
+
+                await cache.put(request, storedResponse)
+              } else {
+                await cache.delete(request)
+              }
+            } catch (_error) {
+              // Cache Storage is an optimization; injection can continue without it.
+            }
+          }
+
+          signal.throwIfAborted()
+          return svg
         }
 
-        for (const style of root.querySelectorAll("style")) {
-          let css = replaceFragmentReferences(style.textContent || "", ids)
+        const replaceFragmentReferences = (value, ids) => {
+          let result = value
 
           for (const [oldId, newId] of ids) {
-            css = css.replace(new RegExp(`#${escapeRegExp(oldId)}(?![a-zA-Z0-9_-])`, "g"), `#${newId}`)
+            const escaped = escapeRegExp(oldId)
+            const urlPattern = new RegExp(`url\\(\\s*(["']?)#${escaped}\\1\\s*\\)`, "g")
+            result = result.replace(urlPattern, `url(#${newId})`)
+            if (result === `#${oldId}`) result = `#${newId}`
           }
 
-          style.textContent = css
+          return result
         }
 
-        root.setAttribute("x", "0")
-        root.setAttribute("y", "0")
-        root.setAttribute("width", "256")
-        root.setAttribute("height", "256")
-        return root
-      }
+        const scopeSVG = (root, instanceId) => {
+          const prefix = `${instanceId.replace(/[^a-zA-Z0-9_-]/g, "-")}-`
+          const ids = new Map()
+          const identified = [root, ...root.querySelectorAll("[id]")].filter(element => element.hasAttribute("id"))
 
-      // A tile that the hook cannot put into the page (a cross-origin SVG
-      // with no CORS, a request that failed) shows as an image.
-      const ensureFallback = (element, href) => {
-        const child = element.firstElementChild
+          for (const element of identified) {
+            const oldId = element.getAttribute("id")
+            if (!oldId || ids.has(oldId)) continue
+            ids.set(oldId, `${prefix}${oldId}`)
+          }
 
-        if (child && child.localName === "image" && child.getAttribute("href") === href) return
+          for (const element of identified) {
+            const oldId = element.getAttribute("id")
+            if (ids.has(oldId)) element.setAttribute("id", ids.get(oldId))
+          }
 
-        const image = document.createElementNS(svgNamespace, "image")
-        image.setAttribute("href", href)
-        image.setAttribute("x", "0")
-        image.setAttribute("y", "0")
-        image.setAttribute("width", "256")
-        image.setAttribute("height", "256")
-        element.replaceChildren(image)
-      }
+          const elements = [root, ...root.querySelectorAll("*")]
 
-      const loadTile = hook => {
-        const href = hook.el.dataset.svgHref
-        if (!href || href === hook.liveMapSVGHref) return
+          for (const element of elements) {
+            for (const attribute of [...element.attributes]) {
+              if (attribute.name === "id") continue
 
-        hook.liveMapSVGController?.abort()
-        hook.liveMapSVGHref = href
+              if (ariaIdReferences.has(attribute.name)) {
+                const value = attribute.value.split(/\s+/).map(id => ids.get(id) || id).join(" ")
+                element.setAttribute(attribute.name, value)
+              } else {
+                element.setAttribute(attribute.name, replaceFragmentReferences(attribute.value, ids))
+              }
+            }
+          }
 
-        const child = hook.el.firstElementChild
-        const image = child?.localName === "image" && child.getAttribute("href") === href
-        const controller = new AbortController()
-        hook.liveMapSVGController = controller
+          for (const style of root.querySelectorAll("style")) {
+            let css = replaceFragmentReferences(style.textContent || "", ids)
 
-        fetchSVG(href, controller.signal, image)
-          .then(svg => {
-            controller.signal.throwIfAborted()
-            hook.el.replaceChildren(scopeSVG(svg, hook.el.id))
-          })
-          .catch(error => {
-            if (error?.name === "AbortError") return
-            hook.liveMapSVGHref = null
-            ensureFallback(hook.el, href)
-          })
-      }
+            for (const [oldId, newId] of ids) {
+              css = css.replace(new RegExp(`#${escapeRegExp(oldId)}(?![a-zA-Z0-9_-])`, "g"), `#${newId}`)
+            }
 
-      return {
-        mounted() { loadTile(this) },
-        updated() { loadTile(this) },
-        destroyed() { this.liveMapSVGController?.abort() }
-      }
-    })()
-  </script>
+            style.textContent = css
+          }
+
+          root.setAttribute("x", "0")
+          root.setAttribute("y", "0")
+          root.setAttribute("width", "256")
+          root.setAttribute("height", "256")
+          return root
+        }
+
+        // A tile that the hook cannot put into the page (a cross-origin SVG
+        // with no CORS, a request that failed) shows as an image.
+        const ensureFallback = (element, href) => {
+          const child = element.firstElementChild
+
+          if (child && child.localName === "image" && child.getAttribute("href") === href) return
+
+          const image = document.createElementNS(svgNamespace, "image")
+          image.setAttribute("href", href)
+          image.setAttribute("x", "0")
+          image.setAttribute("y", "0")
+          image.setAttribute("width", "256")
+          image.setAttribute("height", "256")
+          element.replaceChildren(image)
+        }
+
+        const loadTile = hook => {
+          const href = hook.el.dataset.svgHref
+          if (!href || href === hook.liveMapSVGHref) return
+
+          hook.liveMapSVGController?.abort()
+          hook.liveMapSVGHref = href
+
+          const child = hook.el.firstElementChild
+          const image = child?.localName === "image" && child.getAttribute("href") === href
+          const controller = new AbortController()
+          hook.liveMapSVGController = controller
+
+          fetchSVG(href, controller.signal, image)
+            .then(svg => {
+              controller.signal.throwIfAborted()
+              hook.el.replaceChildren(scopeSVG(svg, hook.el.id))
+            })
+            .catch(error => {
+              if (error?.name === "AbortError") return
+              hook.liveMapSVGHref = null
+              ensureFallback(hook.el, href)
+            })
+        }
+
+        return {
+          mounted() { loadTile(this) },
+          updated() { loadTile(this) },
+          destroyed() { this.liveMapSVGController?.abort() }
+        }
+      })()
+    </script>
+  </foreignObject>
 </svg>

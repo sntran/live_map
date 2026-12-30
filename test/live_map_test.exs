@@ -595,6 +595,12 @@ defmodule LiveMapTest do
 
       assert [hook] = Floki.find(document, "script[data-phx-runtime-hook='LiveMap.SVGTile']")
       assert Floki.attribute(hook, "nonce") === ["nonce-value"]
+
+      # The client of LiveView does not run a script that it adds directly to an
+      # SVG element. The first page has no tiles, so LiveView always adds it.
+      assert rendered =~
+               ~r/<foreignObject [^>]*>\s*<script data-phx-runtime-hook="LiveMap.SVGTile"/
+
       assert rendered =~ "live-map-svg-tiles-v1"
       assert rendered =~ "AbortController"
 
@@ -607,6 +613,12 @@ defmodule LiveMapTest do
                :binary.match(rendered, ~s(data-live-map-tile-overrides="true"))
 
       assert rendered =~ "#123456"
+    end
+
+    test "has no script when the tiles are not SVG tiles" do
+      rendered = component(width: 256, height: 256, zoom: 0)
+      refute rendered =~ "<script"
+      refute rendered =~ ~s(:if)
     end
 
     test "rejects unsupported rendering types" do
