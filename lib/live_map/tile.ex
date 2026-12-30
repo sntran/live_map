@@ -22,7 +22,9 @@ defmodule LiveMap.Tile do
           optional(:version) => String.t() | nil,
           optional(:max_zoom) => non_neg_integer() | nil,
           optional(:attribution) => String.t(),
-          optional(:attribution_url) => String.t()
+          optional(:attribution_url) => String.t(),
+          optional(:schema) => String.t(),
+          optional(:drop_hidden) => true
         }
   @type prepared_tile_layer :: %{
           required(:source) => source(),
@@ -652,7 +654,8 @@ defmodule LiveMap.Tile do
                  custom_css: request.custom_css,
                  zoom: request.display_zoom,
                  source_zoom: request.source_tile.z,
-                 schema: request.source[:schema]
+                 schema: request.source[:schema],
+                 drop_hidden: request.source[:drop_hidden] == true
                ) do
             {:ok, svg} ->
               {:ok, svg |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()}
@@ -809,6 +812,7 @@ defmodule LiveMap.Tile do
     attribution = source[:attribution] || source["attribution"]
     attribution_url = source[:attribution_url] || source["attribution_url"]
     schema = source[:schema] || source["schema"]
+    drop_hidden = Map.get(source, :drop_hidden, source["drop_hidden"])
     normalized_type = normalize_type(type)
 
     normalized_source =
@@ -822,6 +826,7 @@ defmodule LiveMap.Tile do
       |> maybe_put_source_text(:attribution, attribution)
       |> maybe_put_source_url(:attribution_url, attribution_url)
       |> maybe_put_source_text(:schema, schema)
+      |> maybe_put_drop_hidden(drop_hidden)
       |> maybe_put_archive()
 
     validate_source!(normalized_source)
@@ -844,6 +849,13 @@ defmodule LiveMap.Tile do
 
   defp maybe_put_source_text(_source, key, value) do
     raise ArgumentError, "source.#{key} must be a non-empty string, got: #{inspect(value)}"
+  end
+
+  defp maybe_put_drop_hidden(source, true), do: Map.put(source, :drop_hidden, true)
+  defp maybe_put_drop_hidden(source, unset) when unset in [nil, false], do: source
+
+  defp maybe_put_drop_hidden(_source, value) do
+    raise ArgumentError, "source.drop_hidden must be a boolean, got: #{inspect(value)}"
   end
 
   defp maybe_put_source_url(source, _key, nil), do: source

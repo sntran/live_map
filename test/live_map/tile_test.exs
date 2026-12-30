@@ -156,6 +156,20 @@ defmodule LiveMap.TileTest do
            )
   end
 
+  test "prepare_layer keeps drop_hidden of a vector source only when it is true" do
+    source = %{url: "https://tiles.example.com/{z}/{x}/{y}.pbf"}
+
+    assert Tile.prepare_layer([], Map.put(source, :drop_hidden, true)).source.drop_hidden
+    assert Tile.prepare_layer([], Map.put(source, "drop_hidden", true)).source.drop_hidden
+
+    for source <- [source, Map.put(source, :drop_hidden, false)],
+        do: refute(Map.has_key?(Tile.prepare_layer([], source).source, :drop_hidden))
+
+    assert_raise ArgumentError, ~r/source.drop_hidden must be a boolean/, fn ->
+      Tile.prepare_layer([], Map.put(source, :drop_hidden, "yes"))
+    end
+  end
+
   test "prepare_layer takes a PMTiles archive as a vector source" do
     layer =
       Tile.prepare_layer([Tile.at(0, 0, 13)], %{

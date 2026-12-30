@@ -464,6 +464,38 @@ from `build.protomaps.com` in production, read the terms of Protomaps.
 A copy of a build in your bucket, or an extract of an area
 (`pmtiles extract`), works with the same source.
 
+#### Tiles without the hidden elements
+
+The CSS of LiveMap hides many elements of a tile: the names and the points
+of the points of interest, the addresses, and the labels that are too small
+for the zoom. By default these elements are in the SVG, so an app can show
+them with its CSS. A vector source with `drop_hidden: true` drops them:
+
+```elixir
+source: %{
+  url: "https://vector.openstreetmap.org/shortbread_v1/{z}/{x}/{y}.mvt",
+  max_zoom: 14,
+  drop_hidden: true
+}
+```
+
+It works for the source of `LiveMap.VectorTile.Plug` and for a vector
+`tile_source` of the component. The size of the SVG of a tile with the
+style `colorful`:
+
+| Tile | All elements | With `drop_hidden` |
+|---|---|---|
+| Paris, `vector.openstreetmap.org`, zoom 14 | 2.39 MB (336 KB with gzip) | 674 KB (145 KB with gzip) |
+| Europe, OpenFreeMap, zoom 2 | 756 KB (72 KB with gzip) | 215 KB (40 KB with gzip) |
+
+LiveMap finds the hidden elements in the CSS of the tile: its CSS for the
+zoom, the `base_style` and the `styles`. An element that `styles` shows
+stays. When LiveMap is not sure, the element stays.
+
+It does not know the CSS of the page. Do not use `drop_hidden` when the
+page shows a hidden element: with its own CSS, with the `:style` slot, or
+with `styles` that the Plug does not have.
+
 #### Large tiles at low zooms
 
 LiveMap reads all the data of a tile before the render, also the labels
@@ -484,7 +516,9 @@ Object of Cloudflare Workers), it took 12 to 55 seconds. A map of the
 world needs about 12 tiles at the same time: half of them failed. In
 the same tile, 1,226 of the 1,279 labels were the names of states and
 provinces, which the CSS shows only from zoom 7: 412 KB of an SVG of
-587 KB. A tile of VersaTiles at zoom 2 took about 30 ms.
+587 KB. A tile of VersaTiles at zoom 2 took about 30 ms. The option
+`drop_hidden` makes the SVG smaller, but LiveMap must still read all the
+data.
 
 For a map of the world, get the tiles of the low zooms from a source
 with small tiles. A Plug in front of `LiveMap.VectorTile.Plug` can

@@ -222,6 +222,29 @@ defmodule LiveMap.VectorTile.PlugTest do
     |> VectorTilePlug.call(config)
   end
 
+  test "with drop_hidden, drops the elements that the styles of the endpoint hide", %{
+    server: server
+  } do
+    put_tile(server, "/0/0/0.mvt", 2)
+    source = %{url: server.base_url <> "/{z}/{x}/{y}.mvt"}
+    hide_water = %{"featureType" => "water", "stylers" => [%{"visibility" => "off"}]}
+
+    [full, dropped] =
+      for source <- [source, Map.put(source, :drop_hidden, true)] do
+        server
+        |> config(source: source, styles: [hide_water])
+        |> request(:get, "/0/0/0.svg")
+      end
+
+    assert full.resp_body =~
+             ~s(<path class="live-map-shortbread-feature live-map-shortbread-role-water)
+
+    refute dropped.resp_body =~
+             ~s(<path class="live-map-shortbread-feature live-map-shortbread-role-water)
+
+    assert get_resp_header(dropped, "etag") != get_resp_header(full, "etag")
+  end
+
   defp config(server, opts \\ []) do
     source_max_zoom = Keyword.get(opts, :source_max_zoom, 14)
 

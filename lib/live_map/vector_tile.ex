@@ -59,7 +59,8 @@ defmodule LiveMap.VectorTile do
              custom_css: custom_css,
              zoom: zoom,
              source_zoom: source_zoom,
-             schema: source[:schema]
+             schema: source[:schema],
+             drop_hidden: source[:drop_hidden] == true
            ) do
       svg = svg |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()
       {:ok, put_overzoom_view_box(svg, x, y, overzoom_scale)}

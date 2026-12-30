@@ -448,6 +448,79 @@ defmodule LiveMap.MVTTest do
     end
   end
 
+  describe "drop_hidden" do
+    @kinds ["kind", "admin_level", "name", "way_area", "population"]
+
+    # A label of each type: a point of interest, a province, a country and a
+    # city; a street, and the line of the name of the street; and an address.
+    defp label_tile do
+      values = [
+        value_message(:string, "cafe"),
+        value_message(:string, "city"),
+        value_message(:string, "primary"),
+        value_message(:uint, 2),
+        value_message(:uint, 4),
+        value_message(:string, "Cafe"),
+        value_message(:string, "Province"),
+        value_message(:string, "Country"),
+        value_message(:string, "City")
+      ]
+
+      point = fn tags -> feature_message(tags, 1, point_commands([{2048, 2048}]), 1) end
+      line = feature_message([0, 2], 2, line_commands([[{0, 0}, {4096, 4096}]]), 1)
+      layer = fn name, features -> layer_message(name, features, @kinds, values, 4096, 2) end
+
+      tile_message([
+        layer.("pois", [point.([0, 0, 2, 5]), point.([0, 0])]),
+        layer.("addresses", [point.([])]),
+        layer.("boundary_labels", [point.([1, 4, 2, 6]), point.([1, 3, 2, 7])]),
+        layer.("place_labels", [point.([0, 1, 2, 8])]),
+        layer.("streets", [line]),
+        layer.("street_labels", [line])
+      ])
+    end
+
+    # The names of the labels, and the layers of the paths.
+    defp elements(opts) do
+      {:ok, svg} = MVT.decode(label_tile(), opts)
+      rendered = svg |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()
+
+      for [_all, layer, name] <-
+            Regex.scan(~r/<(?:path|text) class="[^"]*-layer-(\S+)[^>]*>([^<]*)/, rendered),
+          uniq: true,
+          do: if(name == "", do: layer, else: name)
+    end
+
+    test "is off by default" do
+      assert Enum.sort(elements(zoom: 7)) ==
+               ~w(Cafe City Country Province addresses pois street-labels streets)
+    end
+
+    test "drops the elements that the CSS never draws at the zoom" do
+      assert Enum.sort(elements(zoom: 7, drop_hidden: true)) == ~w(City Country Province streets)
+      assert Enum.sort(elements(zoom: 6, drop_hidden: true)) == ~w(Country streets)
+      assert Enum.sort(elements(zoom: 2, drop_hidden: true)) == ~w(streets)
+    end
+
+    test "keeps the elements that the styles show" do
+      style = fn feature, element, styler ->
+        LiveMap.Style.to_css(
+          [%{"featureType" => feature, "elementType" => element, "stylers" => [styler]}],
+          "colorful"
+        )
+      end
+
+      show = style.("poi", "labels", %{"visibility" => "on"})
+      assert "Cafe" in elements(zoom: 7, drop_hidden: true, custom_css: show)
+
+      hide = style.("all", "labels", %{"visibility" => "off"})
+      assert elements(zoom: 7, drop_hidden: true, custom_css: hide) == ["streets"]
+
+      color = style.("landscape.man_made", "geometry", %{"color" => "#123456"})
+      assert "street-labels" in elements(zoom: 7, drop_hidden: true, custom_css: color)
+    end
+  end
+
   test "a number of a path is the shortest decimal text" do
     for {steps, decimals, text} <- [
           {0, 3, "0"},

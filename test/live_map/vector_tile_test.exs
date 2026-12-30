@@ -115,6 +115,22 @@ defmodule LiveMap.VectorTileTest do
              layer.tiles
   end
 
+  test "drop_hidden of the source applies to the tiles of the component", %{server: server} do
+    response = {200, [], shortbread_tile()}
+    LiveMap.TestTileServer.put_responses(server, "/0/0/0.mvt", [response, response])
+    source = %{url: server.base_url <> "/{z}/{x}/{y}.mvt"}
+    css = ".live-map-shortbread-role-water { display: none; }"
+
+    [full, dropped] =
+      for source <- [source, Map.put(source, :drop_hidden, true)] do
+        [definition] = Tile.fetch_vector_layer([%{x: 0, y: 0, z: 0}], source, css).defs
+        definition |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()
+      end
+
+    assert full =~ "<path"
+    refute dropped =~ "<path"
+  end
+
   test "renders transport placeholders when vector connections fail" do
     server = LiveMap.TestTileServer.start_link()
     url = server.base_url

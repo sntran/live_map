@@ -3,12 +3,15 @@ defmodule LiveMap.MVT do
 
   import Bitwise
 
+  alias LiveMap.MVT.Visibility
+
   @type decode_error :: term()
 
   @doc """
   Decodes a Mapbox Vector Tile into a tile-local SVG document.
 
-  Options: `:id_prefix`, `:custom_css`, `:schema`, `:zoom` (the zoom of the
+  Options: `:id_prefix`, `:custom_css`, `:schema`, `:drop_hidden` (true to
+  drop the elements that the CSS never draws), `:zoom` (the zoom of the
   display), and `:source_zoom` (the zoom of the data, the zoom of the
   display by default). The path data has relative commands with 3
   decimals of the tile (0.26 px of a tile of 256 px), and with 4 decimals
@@ -521,6 +524,11 @@ defmodule LiveMap.MVT do
         _shortbread -> features
       end
 
+    features =
+      if Keyword.get(opts, :drop_hidden, false),
+        do: drop_hidden(features, css, zoom),
+        else: features
+
     groups =
       features
       |> Enum.reduce(%{}, &group_feature(&1, &2, decimals))
@@ -554,18 +562,57 @@ defmodule LiveMap.MVT do
      ]}
   end
 
-  defp group_feature(feature, groups, decimals) do
+  # The features that the CSS can draw. The answer is the same for all the
+  # features with the same classes, so `known` keeps it.
+  defp drop_hidden(features, css, zoom) do
+    visibility =
+      Visibility.new(css, ["live-map-tile-svg", "live-map-zoom-#{zoom}"], %{
+        "data-live-map-zoom" => Integer.to_string(zoom),
+        "data-live-map-label-density" => label_density(zoom)
+      })
+
+    {drawn, _known} =
+      Enum.flat_map_reduce(features, %{}, fn feature, known ->
+        priority = if label(feature), do: label_priority(feature)
+        element = {group_key(feature), priority}
+
+        known =
+          Map.put_new_lazy(known, element, fn ->
+            shape = if priority, do: :text, else: feature.type
+            classes = class_names(group_key(feature), shape)
+            label_classes = if priority, do: [label_priority_class(priority)], else: []
+            Visibility.drawn?(visibility, shape, label_classes ++ classes)
+          end)
+
+        if Map.fetch!(known, element), do: {[feature], known}, else: {[], known}
+      end)
+
+    drawn
+  end
+
+  defp group_key(feature) do
     role = feature_role(feature.layer, feature.properties)
     kind = feature_kind(feature.properties)
     bridge? = truthy?(Map.get(feature.properties, "bridge"))
     tunnel? = truthy?(Map.get(feature.properties, "tunnel"))
     admin_level = Map.get(feature.properties, "admin_level")
-    group_key = {role, feature.type, kind, bridge?, tunnel?, feature.layer, admin_level}
+    {role, feature.type, kind, bridge?, tunnel?, feature.layer, admin_level}
+  end
+
+  # The text of the label of a point.
+  defp label(%{type: :point, properties: properties}) do
+    Map.get(properties, "name:en") || Map.get(properties, "name_en") ||
+      Map.get(properties, "name")
+  end
+
+  defp label(_feature), do: nil
+
+  defp group_feature(feature, groups, decimals) do
     {part, items} = geometry_contribution(feature, decimals)
 
     # Each part of a group is a list of the items of its features, the last
     # feature first: a new feature does not copy the features before it.
-    Map.update(groups, group_key, %{part => [items]}, fn group ->
+    Map.update(groups, group_key(feature), %{part => [items]}, fn group ->
       Map.update(group, part, [items], &[items | &1])
     end)
   end
@@ -579,11 +626,7 @@ defmodule LiveMap.MVT do
          %{type: :point, geometry: points, extent: extent} = feature,
          _decimals
        ) do
-    name =
-      Map.get(feature.properties, "name:en") || Map.get(feature.properties, "name_en") ||
-        Map.get(feature.properties, "name")
-
-    if name do
+    if name = label(feature) do
       priority = label_priority(feature)
       {:named_points, Enum.map(points, &{name, normalize_point(&1, extent), priority})}
     else
@@ -699,12 +742,9 @@ defmodule LiveMap.MVT do
     [rendered_points, rendered_named, rendered_paths] |> Enum.reject(&is_nil/1)
   end
 
-  defp render_path(
-         {role, _geometry_type, kind, bridge?, tunnel?, layer, admin_level},
-         path_data,
-         shape
-       ) do
-    classes =
+  # The classes of an element of a group.
+  defp class_names({role, _type, kind, bridge?, tunnel?, layer, admin_level}, shape) do
+    Enum.reject(
       [
         "live-map-shortbread-feature",
         "live-map-shortbread-role-#{css_token(role)}",
@@ -712,15 +752,24 @@ defmodule LiveMap.MVT do
         "live-map-shortbread-layer-#{css_token(layer)}",
         "live-map-shortbread-kind-#{css_token(kind)}",
         admin_level_class(admin_level),
-        if(bridge?, do: "live-map-shortbread-bridge", else: nil),
-        if(tunnel?, do: "live-map-shortbread-tunnel", else: nil)
-      ]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.join(" ")
+        if(bridge?, do: "live-map-shortbread-bridge"),
+        if(tunnel?, do: "live-map-shortbread-tunnel")
+      ],
+      &is_nil/1
+    )
+  end
 
+  defp label_priority_class(priority),
+    do: "live-map-shortbread-label-priority-#{priority}"
+
+  defp render_path(
+         {_role, _type, _kind, bridge?, tunnel?, _layer, _level} = key,
+         path_data,
+         shape
+       ) do
     [
       "<path class=\"",
-      classes,
+      key |> class_names(shape) |> Enum.join(" "),
       "\" d=\"",
       path_data,
       "\"",
@@ -732,23 +781,8 @@ defmodule LiveMap.MVT do
     ]
   end
 
-  defp render_texts(
-         {role, _geometry_type, kind, bridge?, tunnel?, layer, admin_level},
-         named_points
-       ) do
-    classes =
-      [
-        "live-map-shortbread-feature",
-        "live-map-shortbread-role-#{css_token(role)}",
-        "live-map-shortbread-shape-text",
-        "live-map-shortbread-layer-#{css_token(layer)}",
-        "live-map-shortbread-kind-#{css_token(kind)}",
-        admin_level_class(admin_level),
-        if(bridge?, do: "live-map-shortbread-bridge", else: nil),
-        if(tunnel?, do: "live-map-shortbread-tunnel", else: nil)
-      ]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.join(" ")
+  defp render_texts(key, named_points) do
+    classes = key |> class_names(:text) |> Enum.join(" ")
 
     named_points
     |> deduplicate_named_points()
@@ -756,8 +790,8 @@ defmodule LiveMap.MVT do
       [
         "<text class=\"",
         classes,
-        " live-map-shortbread-label-priority-",
-        Integer.to_string(priority),
+        " ",
+        label_priority_class(priority),
         "\" x=\"",
         to_string(x),
         "\" y=\"",
