@@ -403,6 +403,67 @@ defmodule LiveMap.MVTTest do
     end
   end
 
+  describe "the features of a group" do
+    defp layer_svg(name, features, keys, values) do
+      tile = tile_message([layer_message(name, features, keys, values, 4096, 2)])
+      {:ok, svg} = MVT.decode(tile)
+      svg |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()
+    end
+
+    test "are in one path, in their order" do
+      features =
+        for {line, id} <- Enum.with_index([[{0, 0}, {4096, 0}], [{0, 2048}, {4096, 2048}]]),
+            do: feature_message([0, 0], 2, line_commands([line]), id)
+
+      others = [feature_message([0, 0], 2, line_commands([[{0, 4096}, {0, 0}]]), 9)]
+      svg = layer_svg("streets", features ++ others, ["kind"], [value_message(:string, "path")])
+
+      assert svg =~ ~s( d="M0 0l1 0M0 .5l1 0M0 1l0-1")
+    end
+
+    test "with no geometry have no path" do
+      empty = feature_message([0, 0], 2, [], 1)
+
+      refute layer_svg("streets", [empty], ["kind"], [value_message(:string, "path")]) =~ "<path"
+    end
+
+    test "have one label for a name near the same place" do
+      names = [value_message(:string, "Main"), value_message(:string, "Second")]
+
+      features =
+        for {name, point} <- [
+              {0, {0, 0}},
+              # The same name: near the first label, then far from it.
+              {0, {20, 20}},
+              {0, {2048, 2048}},
+              # A different name near the first label.
+              {1, {20, 20}}
+            ],
+            do: feature_message([0, name], 1, point_commands([point]), 1)
+
+      svg = layer_svg("place_labels", features, ["name"], names)
+
+      assert ~r/x="([^"]*)" [^>]*>([^<]*)<\/text>/ |> Regex.scan(svg, capture: :all_but_first) ==
+               [["0.0", "Main"], ["0.5", "Main"], ["0.0048828125", "Second"]]
+    end
+  end
+
+  test "a number of a path is the shortest decimal text" do
+    for {steps, decimals, text} <- [
+          {0, 3, "0"},
+          {5, 3, ".005"},
+          {50, 3, ".05"},
+          {500, 3, ".5"},
+          {-50, 3, "-.05"},
+          {1000, 3, "1"},
+          {10_050, 3, "10.05"},
+          {-12_340, 4, "-1.234"},
+          {1, 4, ".0001"}
+        ] do
+      assert MVT.steps_to_string(steps, decimals) == text
+    end
+  end
+
   test "renders merged river lines, site polygons, and default layer tokens" do
     tile =
       tile_message([

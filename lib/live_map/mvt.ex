@@ -19,18 +19,8 @@ defmodule LiveMap.MVT do
   def decode(binary, opts \\ []) when is_binary(binary) do
     with {:ok, normalized_binary} <- maybe_gunzip(binary),
          {:ok, layers} <- parse_tile(normalized_binary),
-         {:ok, svg} <- render_svg(layers, normalized_binary, opts),
-         :ok <- validate_iodata(svg) do
-      try do
-        {:ok, Phoenix.HTML.raw(svg)}
-      rescue
-        error ->
-          {:error,
-           {:decode_exception, Exception.message(error),
-            inspect(svg, printable_limit: :infinity, limit: :infinity)}}
-      end
-    else
-      {:error, _reason} = error -> error
+         {:ok, svg} <- render_svg(layers, normalized_binary, opts) do
+      {:ok, Phoenix.HTML.raw(svg)}
     end
   rescue
     error ->
@@ -107,19 +97,17 @@ defmodule LiveMap.MVT do
   end
 
   defp decode_tags(tags, keys, values) do
-    if rem(length(tags), 2) != 0 do
-      {:error, :odd_number_of_tags}
-    else
-      tags
-      |> Enum.chunk_every(2)
-      |> Enum.reduce_while({:ok, %{}}, fn [key_index, value_index], {:ok, properties} ->
-        with {:ok, key} <- indexed_value(keys, key_index, :invalid_key_index),
-             {:ok, value} <- indexed_value(values, value_index, :invalid_value_index) do
-          {:cont, {:ok, Map.put(properties, key, value)}}
-        else
-          {:error, _reason} = error -> {:halt, error}
-        end
-      end)
+    if rem(length(tags), 2) != 0,
+      do: {:error, :odd_number_of_tags},
+      else: decode_tags(tags, keys, values, %{})
+  end
+
+  defp decode_tags([], _keys, _values, properties), do: {:ok, properties}
+
+  defp decode_tags([key_index, value_index | rest], keys, values, properties) do
+    with {:ok, key} <- indexed_value(keys, key_index, :invalid_key_index),
+         {:ok, value} <- indexed_value(values, value_index, :invalid_value_index) do
+      decode_tags(rest, keys, values, Map.put(properties, key, value))
     end
   end
 
@@ -573,9 +561,18 @@ defmodule LiveMap.MVT do
     tunnel? = truthy?(Map.get(feature.properties, "tunnel"))
     admin_level = Map.get(feature.properties, "admin_level")
     group_key = {role, feature.type, kind, bridge?, tunnel?, feature.layer, admin_level}
-    contribution = geometry_contribution(feature, decimals)
+    {part, items} = geometry_contribution(feature, decimals)
 
-    Map.update(groups, group_key, contribution, &merge_group_geometry(&1, contribution))
+    # Each part of a group is a list of the items of its features, the last
+    # feature first: a new feature does not copy the features before it.
+    Map.update(groups, group_key, %{part => [items]}, fn group ->
+      Map.update(group, part, [items], &[items | &1])
+    end)
+  end
+
+  # The items of a part of a group, in the order of the features.
+  defp group_items(group, part) do
+    group |> Map.get(part, []) |> Enum.reverse() |> Enum.concat()
   end
 
   defp geometry_contribution(
@@ -588,25 +585,18 @@ defmodule LiveMap.MVT do
 
     if name do
       priority = label_priority(feature)
-
-      %{
-        named_points: Enum.map(points, &{name, normalize_point(&1, extent), priority})
-      }
+      {:named_points, Enum.map(points, &{name, normalize_point(&1, extent), priority})}
     else
-      %{points: Enum.map(points, &normalize_point(&1, extent))}
+      {:points, Enum.map(points, &normalize_point(&1, extent))}
     end
   end
 
   defp geometry_contribution(%{type: :line, geometry: parts, extent: extent}, decimals) do
-    %{paths: Enum.map(parts, &path_segment(&1, extent, false, decimals))}
+    {:paths, Enum.map(parts, &path_segment(&1, extent, false, decimals))}
   end
 
   defp geometry_contribution(%{type: :polygon, geometry: rings, extent: extent}, decimals) do
-    %{paths: Enum.map(rings, &path_segment(&1, extent, true, decimals))}
-  end
-
-  defp merge_group_geometry(left, right) do
-    Map.merge(left, right, fn _key, left_value, right_value -> left_value ++ right_value end)
+    {:paths, Enum.map(rings, &path_segment(&1, extent, true, decimals))}
   end
 
   defp normalize_point({x, y}, extent) do
@@ -643,7 +633,10 @@ defmodule LiveMap.MVT do
   end
 
   defp pair_separator(_first, "-" <> _second), do: ""
-  defp pair_separator(first, "." <> _second), do: if(first =~ ".", do: "", else: " ")
+
+  defp pair_separator(first, "." <> _second),
+    do: if(:binary.match(first, ".") == :nomatch, do: " ", else: "")
+
   defp pair_separator(_first, _second), do: " "
 
   @doc false
@@ -663,23 +656,30 @@ defmodule LiveMap.MVT do
         Integer.to_string(whole)
 
       part ->
-        digits =
-          part
-          |> Integer.to_string()
-          |> String.pad_leading(decimals, "0")
-          |> String.trim_trailing("0")
-
-        if whole == 0, do: "." <> digits, else: "#{whole}.#{digits}"
+        digits = fraction_digits(part, decimals)
+        if whole == 0, do: "." <> digits, else: Integer.to_string(whole) <> "." <> digits
     end
   end
+
+  # The digits after the ".", with the zeros at the start and without the
+  # zeros at the end: 50 steps of 10^-3 are "05".
+  defp fraction_digits(part, count) when rem(part, 10) == 0,
+    do: fraction_digits(div(part, 10), count - 1)
+
+  defp fraction_digits(part, count), do: fraction_digits(part, count, <<>>)
+
+  defp fraction_digits(_part, 0, digits), do: digits
+
+  defp fraction_digits(part, count, digits),
+    do: fraction_digits(div(part, 10), count - 1, <<?0 + rem(part, 10), digits::binary>>)
 
   defp render_group(
          {_role, geometry_type, _kind, _bridge?, _tunnel?, _layer, _admin_level} = key,
          group
        ) do
-    points = Map.get(group, :points, [])
-    named_points = Map.get(group, :named_points, [])
-    paths = Map.get(group, :paths, [])
+    points = group_items(group, :points)
+    named_points = group_items(group, :named_points)
+    paths = group_items(group, :paths)
 
     rendered_points =
       if points != [] do
@@ -771,21 +771,25 @@ defmodule LiveMap.MVT do
     end)
   end
 
+  # The labels without a label that has the name of a label before it, near
+  # the same place. `places` has the places of each name, so a label is
+  # compared only with the labels of its name.
   defp deduplicate_named_points(named_points) do
-    named_points
-    |> Enum.reduce([], fn {name, {x, y}, _priority} = candidate, accepted ->
-      duplicate? =
-        Enum.any?(accepted, fn
-          {^name, {accepted_x, accepted_y}, _priority} ->
-            abs(x - accepted_x) <= 0.01 and abs(y - accepted_y) <= 0.01
+    {labels, _places} =
+      Enum.flat_map_reduce(named_points, %{}, fn {name, {x, y}, _priority} = label, places ->
+        same_name = Map.get(places, name, [])
 
-          _other ->
-            false
-        end)
+        duplicate? =
+          Enum.any?(same_name, fn {other_x, other_y} ->
+            abs(x - other_x) <= 0.01 and abs(y - other_y) <= 0.01
+          end)
 
-      if duplicate?, do: accepted, else: [candidate | accepted]
-    end)
-    |> Enum.reverse()
+        if duplicate?,
+          do: {[], places},
+          else: {[label], Map.put(places, name, [{x, y} | same_name])}
+      end)
+
+    labels
   end
 
   defp label_priority(feature) do
@@ -1183,20 +1187,4 @@ defmodule LiveMap.MVT do
     |> Base.encode16(case: :lower)
     |> binary_part(0, 12)
   end
-
-  defp validate_iodata(binary) when is_binary(binary), do: :ok
-
-  defp validate_iodata(integer) when is_integer(integer) and integer >= 0 and integer <= 255,
-    do: :ok
-
-  defp validate_iodata([]), do: :ok
-
-  defp validate_iodata([head | tail]) do
-    with :ok <- validate_iodata(head),
-         :ok <- validate_iodata(tail) do
-      :ok
-    end
-  end
-
-  defp validate_iodata(other), do: {:error, {:invalid_svg_iodata, other}}
 end
