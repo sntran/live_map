@@ -155,6 +155,12 @@ as `points`. LiveMap renders a polygon with holes as a `<path>` with
 points to the copy of the world of the map. A hole with fewer than three
 points (after the half-pixel rule above) has no area, and is not in the path.
 
+LiveMap keeps the projection of each shape for the next update. While the
+points, the holes, the zoom and the cell of the origin (see "Moving the map")
+stay the same, an update of the parent does not project the shape again. Give
+each shape an `id`, so LiveMap can find it when the list of the shapes changes,
+and give `points` as a list: LiveMap projects the points of a stream each time.
+
     <:polygon
       id="lake"
       points={shore}

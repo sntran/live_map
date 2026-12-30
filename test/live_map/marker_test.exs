@@ -1,5 +1,6 @@
 defmodule LiveMap.MarkerTest do
   use ExUnit.Case, async: true
+  use ExUnitProperties
 
   alias LiveMap.Marker
 
@@ -291,5 +292,143 @@ defmodule LiveMap.MarkerTest do
 
     assert [{x1, _}, {x2, _}] = line.points
     assert_in_delta x1 - x2, 20 / 360 * 256, 0.1
+  end
+
+  describe "the projection of the update before" do
+    @line [{48.0, 2.0}, {48.1, 2.1}, {48.2, 2.3}]
+    @hole [{48.05, 2.05}, {48.15, 2.15}, {48.1, 2.25}]
+
+    defp area(attributes \\ %{}),
+      do: Map.merge(%{id: "area", points: ring(@line), holes: [ring(@hole)]}, attributes)
+
+    defp project(slot, view \\ [], previous \\ nil) do
+      Marker.project_shape(
+        :polygon,
+        slot,
+        "live-map",
+        Keyword.get(view, :zoom, 10),
+        Keyword.get(view, :origin_x, 0),
+        Keyword.get(view, :origin_y, 0),
+        0,
+        Keyword.get(view, :longitude, 2.0),
+        if(previous, do: %{previous.dom_id => previous.projection}, else: %{})
+      )
+    end
+
+    # The geometry is the one of the shape before, not an equal one.
+    defp kept?(shape, before),
+      do: :erts_debug.same(shape.projection.geometry, before.projection.geometry)
+
+    test "stays when the points, the holes and the view are the same" do
+      before = project(area())
+
+      # The same points in a new list, a different longitude in the same copy
+      # of the world, and different attributes.
+      for {slot, view} <- [{area(), []}, {area(), [longitude: 100.0]}, {area(%{class: "a"}), []}] do
+        shape = project(slot, view, before)
+        assert kept?(shape, before)
+        assert shape == project(slot, view)
+      end
+
+      assert project(area(%{class: "a"}), [], before).class == "a"
+    end
+
+    test "changes with the points, the holes, the zoom, the origin and the copy of the world" do
+      before = project(area())
+
+      for {slot, view} <- [
+            {area(%{points: ring(@line ++ [{48.3, 2.0}])}), []},
+            {area(%{holes: []}), []},
+            {area(%{holes: [ring(@line)]}), []},
+            {area(), [zoom: 11]},
+            {area(), [origin_x: 256]},
+            {area(), [origin_y: 256]},
+            {area(), [longitude: 362.0]}
+          ] do
+        shape = project(slot, view, before)
+        refute kept?(shape, before)
+        assert shape == project(slot, view)
+        refute shape.path == before.path
+      end
+    end
+
+    test "is not for points that are not a list: they can be different each time" do
+      {:ok, agent} = Agent.start_link(fn -> 1 end)
+
+      points =
+        Stream.map(ring(@line), fn point ->
+          %{point | latitude: point.latitude * Agent.get_and_update(agent, &{&1, &1 / 2})}
+        end)
+
+      for slot <- [area(%{points: points}), area(%{holes: [points]})] do
+        before = project(slot)
+        refute project(slot, [], before).path == before.path
+      end
+    end
+
+    test "is the one of the same shape, also for a shape with no points" do
+      empty = project(area(%{points: []}))
+      assert kept?(project(area(%{points: []}), [longitude: 362.0], empty), empty)
+
+      other = project(area(%{id: "other"}))
+      refute kept?(project(area(), [], other), other)
+    end
+  end
+
+  property "the points of a shape have the numbers of Float.round/2" do
+    check all(
+            points <-
+              list_of(
+                {float(min: -85.0, max: 85.0), float(min: -179.0, max: 179.0)},
+                min_length: 1,
+                max_length: 20
+              ),
+            zoom <- integer(12..22),
+            origin <- integer(0..(256 * 2 ** zoom))
+          ) do
+      # One shape for each point: a shape has no jump of more than 180°.
+      for {latitude, longitude} <- points do
+        shape =
+          Marker.project_shape(
+            :polyline,
+            %{points: ring([{latitude, longitude}])},
+            "live-map",
+            zoom,
+            origin,
+            origin,
+            0,
+            longitude
+          )
+
+        x = Float.round(LiveMap.Tile.x(longitude, zoom) * 256 - origin, 2)
+        y = Float.round(LiveMap.Tile.y(latitude, zoom) * 256 - origin, 2)
+        assert shape.points === [{x, y}]
+      end
+    end
+  end
+
+  test "rounds a number near the middle of two hundredths, and near zero, as Float.round/2" do
+    # At zoom 0, a longitude of 0 is at 128 pixels: the origin gives the rest.
+    for number <- [0.005, 0.015, 1.005, 2.675, 0.004, -0.004, -0.005, 1.0e11],
+        near <- [0.0, 1.0e-9, -1.0e-9, 2.0e-5] do
+      origin = 128.0 - (number + near)
+
+      shape =
+        Marker.project_shape(
+          :polyline,
+          %{points: ring([{0, 0}])},
+          "live-map",
+          0,
+          origin,
+          0,
+          0,
+          0.0
+        )
+
+      expected = Float.round(128.0 - origin, 2)
+      assert [{x, 128.0}] = shape.points
+      assert x === expected
+      assert shape.points_attribute === "#{expected},128.0"
+    end
   end
 end

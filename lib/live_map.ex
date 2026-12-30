@@ -710,6 +710,13 @@ defmodule LiveMap do
     origin_x = origin(center_x)
     origin_y = origin(center_y)
 
+    {shape_overlays, shape_projections} =
+      shape_overlays(
+        assigns |> Map.put(:zoom, zoom) |> Map.put(:longitude, longitude),
+        origin_x,
+        origin_y
+      )
+
     base_assigns =
       assigns
       |> Map.put(:width, width)
@@ -746,14 +753,8 @@ defmodule LiveMap do
       |> Map.put(:tile_cache_context, tile_cache_context)
       |> Map.put(:tile_layer, tile_layer)
       |> Map.put(:async_ref, ref)
-      |> Map.put(
-        :shape_overlays,
-        shape_overlays(
-          assigns |> Map.put(:zoom, zoom) |> Map.put(:longitude, longitude),
-          origin_x,
-          origin_y
-        )
-      )
+      |> Map.put(:shape_overlays, shape_overlays)
+      |> Map.put(:shape_projections, shape_projections)
       |> Map.put(
         :marker_overlays,
         marker_overlays(
@@ -809,40 +810,27 @@ defmodule LiveMap do
          origin_y
        ) do
     map_longitude = parse(Map.get(assigns, :longitude, 0.0), :float)
+    previous = assigns[:shape_projections] || %{}
 
-    projected_polygons =
-      polygons
-      |> Enum.with_index()
-      |> Enum.map(fn {polygon, index} ->
+    shapes =
+      for {type, slots} <- [polygon: polygons, polyline: polylines],
+          {slot, index} <- Enum.with_index(slots) do
         Marker.project_shape(
-          :polygon,
-          polygon,
+          type,
+          slot,
           map_id,
           zoom,
           origin_x,
           origin_y,
           index,
-          map_longitude
+          map_longitude,
+          previous
         )
-      end)
+      end
 
-    projected_polylines =
-      polylines
-      |> Enum.with_index()
-      |> Enum.map(fn {polyline, index} ->
-        Marker.project_shape(
-          :polyline,
-          polyline,
-          map_id,
-          zoom,
-          origin_x,
-          origin_y,
-          index,
-          map_longitude
-        )
-      end)
-
-    projected_polygons ++ projected_polylines
+    # The projections are for the next update, not for the template: LiveView
+    # compares only what it draws.
+    {Enum.map(shapes, &Map.delete(&1, :projection)), Map.new(shapes, &{&1.dom_id, &1.projection})}
   end
 
   defp marker_overlays(%{id: map_id, marker: markers, zoom: zoom} = assigns, origin_x, origin_y) do

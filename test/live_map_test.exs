@@ -1323,6 +1323,77 @@ defmodule LiveMapTest do
       refute updated.assigns.tiles === socket.assigns.tiles
     end
 
+    test "an update of the parent keeps the geometry of the shapes that did not change" do
+      points = for i <- 0..20, do: %{latitude: i, longitude: i * 2}
+      line = &%{id: &1, points: &2, class: &3}
+
+      update = fn socket, assigns ->
+        {:ok, socket} =
+          LiveMap.update(assigns, %{socket | assigns: %{socket.assigns | __changed__: %{}}})
+
+        socket
+      end
+
+      text = fn socket, id ->
+        Enum.find(socket.assigns.shape_overlays, &(&1.id == id)).points_attribute
+      end
+
+      socket =
+        prepared_map_socket(
+          zoom: 3,
+          polyline: [line.("a", points, "old"), line.("b", points, "old")]
+        )
+
+      # A new marker, and the same points in new lists: no shape changes.
+      same = Enum.map(points, &Map.new/1)
+
+      updated =
+        update.(socket, %{
+          marker: [%{id: "m", position: {1, 1}, title: "M"}],
+          polyline: [line.("a", same, "old"), line.("b", same, "old")]
+        })
+
+      assert Map.has_key?(updated.assigns.__changed__, :marker_overlays)
+      refute Map.has_key?(updated.assigns.__changed__, :shape_overlays)
+      refute Map.has_key?(updated.assigns.__changed__, :shape_projections)
+
+      # A new class and a new shape before the others: the text of the points
+      # is the same text, not an equal one.
+      restyled =
+        update.(updated, %{
+          polyline: [
+            line.("c", points, "new"),
+            line.("a", points, "new"),
+            line.("b", points, "new")
+          ]
+        })
+
+      assert Enum.map(restyled.assigns.shape_overlays, & &1.class) == ["new", "new", "new"]
+
+      for id <- ["a", "b"],
+          do: assert(:erts_debug.same(text.(restyled, id), text.(socket, id)))
+
+      # One more point in one of the lines changes only that line.
+      longer =
+        update.(restyled, %{
+          polyline: [
+            line.("a", points ++ [%{latitude: 30, longitude: 60}], "new"),
+            line.("b", points, "new")
+          ]
+        })
+
+      assert String.starts_with?(text.(longer, "a"), text.(socket, "a") <> " ")
+      assert :erts_debug.same(text.(longer, "b"), text.(socket, "b"))
+
+      # A shape that goes leaves nothing.
+      assert Map.keys(longer.assigns.shape_projections) == [
+               "live-map-polyline-a",
+               "live-map-polyline-b"
+             ]
+
+      assert update.(longer, %{polyline: []}).assigns.shape_projections == %{}
+    end
+
     test "a new zoom gives the layers new ids" do
       socket = prepared_map_socket(zoom: 2, map_control: [%{action: "zoom-in"}])
       assert socket.assigns.layer_key === "2-0-0"
