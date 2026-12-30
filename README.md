@@ -440,6 +440,9 @@ with a request of a range:
    for the planet).
 3. For each tile, the data of the tile.
 
+When many tiles need the same header or the same leaf directory at the
+same time, the reader asks for it one time.
+
 The reader keeps the header, the root directory and the last 4 leaf
 directories in an ETS table of the application `:live_map`. A leaf
 directory of the planet uses about 1.7 MB of memory. To change the

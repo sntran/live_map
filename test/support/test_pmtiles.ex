@@ -135,6 +135,7 @@ defmodule LiveMap.TestRangeServer do
   #
   #   * `:ranges` - false to ignore the ranges and give all the file.
   #   * `:etag` - `:strong` (by default), `:weak` or `:none`.
+  #   * `:delay` - the milliseconds before each answer.
 
   def start_link(bytes, opts) do
     kind = Keyword.get(opts, :etag, :strong)
@@ -146,6 +147,7 @@ defmodule LiveMap.TestRangeServer do
           kind: kind,
           etag: etag(bytes, kind),
           ranges?: Keyword.get(opts, :ranges, true),
+          delay: Keyword.get(opts, :delay, 0),
           log: []
         }
       end)
@@ -179,12 +181,13 @@ defmodule LiveMap.TestRangeServer do
     def init(state), do: state
 
     def call(conn, state) do
-      %{bytes: bytes, etag: etag, ranges?: ranges?} = Agent.get(state, & &1)
+      %{bytes: bytes, etag: etag, ranges?: ranges?, delay: delay} = Agent.get(state, & &1)
       range = conn |> get_req_header("range") |> List.first()
       match = conn |> get_req_header("if-match") |> List.first()
       agent = conn |> get_req_header("user-agent") |> List.first()
       entry = %{range: range, if_match: match, user_agent: agent, headers: conn.req_headers}
       Agent.update(state, &%{&1 | log: [entry | &1.log]})
+      Process.sleep(delay)
       conn = if etag, do: put_resp_header(conn, "etag", etag), else: conn
 
       cond do

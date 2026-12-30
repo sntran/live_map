@@ -13,6 +13,9 @@ defmodule LiveMap.PMTiles do
 
       config :live_map, :pmtiles_leaf_cache, 8
 
+  When many tiles need the same header or the same leaf directory at the
+  same time, one of them reads it, and the others wait for its result.
+
   The URL is an `http` or `https` URL of a server that gives ranges (as R2,
   S3, or the builds of Protomaps), or a `file://` URL of a local file.
 
@@ -24,6 +27,8 @@ defmodule LiveMap.PMTiles do
   """
 
   import Bitwise
+
+  alias LiveMap.PMTiles.Cache
 
   # The bytes that the specification gives to the header and the root
   # directory.
@@ -84,15 +89,9 @@ defmodule LiveMap.PMTiles do
           {:ok, binary()} | {:error, term()}
   def tile(url, z, x, y, opts \\ []) when is_binary(url) do
     if valid_tile?(z, x, y) do
-      case read_tile(url, z, x, y, opts) do
-        # The file changed: one more time, with the new file.
-        {:error, :changed} ->
-          forget(url)
-          read_tile(url, z, x, y, opts)
-
-        result ->
-          result
-      end
+      # The file changed: one more time, with the new file.
+      with {:error, :changed} <- read_tile(url, z, x, y, opts),
+           do: read_tile(url, z, x, y, opts)
     else
       {:error, :invalid_tile}
     end
@@ -206,19 +205,37 @@ defmodule LiveMap.PMTiles do
           {:error, reason} ->
             {:error, reason}
         end
+        |> tap(&if(&1 == {:error, :changed}, do: forget_archive(archive)))
       end
     end
   end
 
-  defp open(url, opts) do
-    case lookup({:archive, url}) do
-      [{_key, archive}] ->
-        if fresh?(archive), do: {:ok, archive}, else: load(url, opts)
+  # Only this archive: another process can have the new one in the cache.
+  defp forget_archive(%{url: url, etag: etag}) do
+    with [{_key, %{etag: ^etag}} = entry] <- lookup({:archive, url}),
+         do: :ets.delete_object(@table, entry)
+  end
 
-      [] ->
-        load(url, opts)
+  defp open(url, opts) do
+    with :none <- cached_archive(url) do
+      share({:archive, url}, opts, fn ->
+        with :none <- cached_archive(url), do: load(url, opts)
+      end)
     end
   end
+
+  defp cached_archive(url) do
+    case lookup({:archive, url}) do
+      [{_key, archive}] -> if fresh?(archive), do: {:ok, archive}, else: :none
+      [] -> :none
+    end
+  end
+
+  # One process does the work, and the processes that need the same part of the
+  # same archive at the same time get its result. The function must look in the
+  # cache again: the work can end just before its start. The headers can have
+  # a key: an error with one key is not the result of another one.
+  defp share(part, opts, fun), do: Cache.share({part, Keyword.get(opts, :headers, [])}, fun)
 
   # A local file that changed has a new size or time.
   defp fresh?(%{url: "file://" <> path, etag: etag}), do: file_etag(path) == etag
@@ -315,24 +332,33 @@ defmodule LiveMap.PMTiles do
   defp leaf(archive, offset, length, opts) do
     key = {:leaf, archive.url, archive.etag, offset}
 
+    with :none <- cached_leaf(key) do
+      share(key, opts, fn ->
+        with :none <- cached_leaf(key), do: load_leaf(key, archive, offset, length, opts)
+      end)
+    end
+  end
+
+  defp cached_leaf(key) do
     case lookup(key) do
-      [{_key, directory, _time}] ->
+      [{_key, directory, _time}] -> {:ok, directory}
+      [] -> :none
+    end
+  end
+
+  defp load_leaf(key, archive, offset, length, opts) do
+    header = archive.header
+
+    if offset + length > header.leaf_length do
+      {:error, :leaf_out_of_range}
+    else
+      with {:ok, bytes} <-
+             read_exact(archive.url, header.leaf_offset + offset, length, archive.etag, opts),
+           {:ok, raw} <- decompress(bytes, header.internal_compression),
+           {:ok, directory} <- read_directory(raw) do
+        keep_leaf(key, directory)
         {:ok, directory}
-
-      [] ->
-        header = archive.header
-
-        if offset + length > header.leaf_length do
-          {:error, :leaf_out_of_range}
-        else
-          with {:ok, bytes} <-
-                 read_exact(archive.url, header.leaf_offset + offset, length, archive.etag, opts),
-               {:ok, raw} <- decompress(bytes, header.internal_compression),
-               {:ok, directory} <- read_directory(raw) do
-            keep_leaf(key, directory)
-            {:ok, directory}
-          end
-        end
+      end
     end
   end
 

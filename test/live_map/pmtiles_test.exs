@@ -427,6 +427,121 @@ defmodule LiveMap.PMTilesTest do
     end
   end
 
+  describe "many tiles at the same time, with an empty cache" do
+    @first "bytes=0-16383"
+
+    # 8 tiles in 2 leaf directories, from a slow server.
+    defp slow_archive(prefix \\ "tile"),
+      do: TestPMTiles.build(for(id <- 5..12, do: {id, "#{prefix} #{id}"}), leaf_size: 4)
+
+    defp read_all(url, opts \\ []) do
+      5..12
+      |> Task.async_stream(&read(url, &1, opts), max_concurrency: 8)
+      |> Enum.map(fn {:ok, result} -> result end)
+    end
+
+    defp first_reads(server),
+      do: Enum.count(TestRangeServer.requests(server), &(&1.range == @first))
+
+    test "read the header and each leaf directory one time" do
+      server = serve(slow_archive(), delay: 50)
+      assert read_all(server.url) == for(id <- 5..12, do: {:ok, "tile #{id}"})
+
+      # The header, 2 leaf directories, and 8 tiles.
+      ranges = Enum.map(TestRangeServer.requests(server), & &1.range)
+      assert length(ranges) == 11
+      assert Enum.uniq(ranges) == ranges
+    end
+
+    test "share the parts also when the cache keeps no leaf directory" do
+      Application.put_env(:live_map, :pmtiles_leaf_cache, 0)
+      server = serve(slow_archive(), delay: 50)
+      assert read_all(server.url) == for(id <- 5..12, do: {:ok, "tile #{id}"})
+      assert length(TestRangeServer.requests(server)) == 11
+    end
+
+    test "read the header of a new file one time" do
+      server = serve(slow_archive(), delay: 50)
+      read_all(server.url)
+      TestRangeServer.replace(server, slow_archive("new"))
+      TestRangeServer.clear(server)
+
+      assert read_all(server.url) == for(id <- 5..12, do: {:ok, "new #{id}"})
+      assert first_reads(server) == 1
+    end
+
+    test "share an error, but not with other headers" do
+      server = LiveMap.TestTileServer.start_link()
+      on_exit(fn -> LiveMap.TestTileServer.stop(server) end)
+      url = server.base_url <> "/map.pmtiles"
+      put = &LiveMap.TestTileServer.put_responses(server, "/map.pmtiles", &1)
+
+      put.(List.duplicate({403, [], "no", 100}, 8))
+      assert Enum.uniq(read_all(url)) == [{:error, {:http_status, 403}}]
+      assert LiveMap.TestTileServer.request_count(server, "/map.pmtiles") == 1
+
+      put.(List.duplicate({403, [], "no", 100}, 8))
+      keys = ["a", "b"]
+
+      keys
+      |> Task.async_stream(&read(url, 5, headers: [{"x-key", &1}]))
+      |> Stream.run()
+
+      assert LiveMap.TestTileServer.request_count(server, "/map.pmtiles") == 3
+    end
+
+    test "go on when the process that reads the header ends" do
+      server = serve(slow_archive(), delay: 100)
+      {:ok, reader} = Task.start(fn -> read(server.url, 5) end)
+      wait_until(fn -> first_reads(server) == 1 end)
+
+      others = for id <- 6..8, do: Task.async(fn -> read(server.url, id) end)
+      wait_until(fn -> waiting() == 3 end)
+      Process.exit(reader, :kill)
+
+      assert Task.await_many(others) == for(id <- 6..8, do: {:ok, "tile #{id}"})
+      assert first_reads(server) == 2
+    end
+
+    test "go on when the function of the first process raises" do
+      parent = self()
+
+      first =
+        Task.async(fn ->
+          assert_raise RuntimeError, "no", fn ->
+            LiveMap.PMTiles.Cache.share(:key, fn ->
+              send(parent, :started)
+              receive do: (:go -> raise("no"))
+            end)
+          end
+        end)
+
+      assert_receive :started
+      second = Task.async(fn -> LiveMap.PMTiles.Cache.share(:key, fn -> :second end) end)
+      wait_until(fn -> waiting() == 1 end)
+      send(first.pid, :go)
+
+      Task.await(first)
+      assert Task.await(second) == :second
+      assert :sys.get_state(LiveMap.PMTiles.Cache) == %{}
+    end
+
+    defp waiting do
+      LiveMap.PMTiles.Cache
+      |> :sys.get_state()
+      |> Enum.map(fn {_key, work} -> length(work.waiting) end)
+      |> Enum.sum()
+    end
+
+    defp wait_until(condition, tries \\ 200) do
+      unless condition.() do
+        assert tries > 0, "the condition is never true"
+        Process.sleep(5)
+        wait_until(condition, tries - 1)
+      end
+    end
+  end
+
   describe "the cache" do
     test "the cache keeps some leaf directories" do
       Application.put_env(:live_map, :pmtiles_leaf_cache, 1)
