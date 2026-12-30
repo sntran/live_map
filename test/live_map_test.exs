@@ -798,6 +798,12 @@ defmodule LiveMapTest do
       %{server: server, view: view}
     end
 
+    test "the first render of a page downloads no tiles", %{server: server} do
+      for x <- 3..4, y <- 3..4 do
+        assert LiveMap.TestTileServer.request_count(server, "/3/#{x}/#{y}.mvt") == 1
+      end
+    end
+
     test "a pan sends only the tiles that come into the view", %{view: view} do
       sent_tiles(view)
 

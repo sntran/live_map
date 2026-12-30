@@ -656,7 +656,10 @@ defmodule LiveMap do
               pid = self()
               map_id = assigns[:id] || "live-map"
 
-              if Enum.any?(layer.tiles, &(&1.state == "loading")) do
+              # The process of the first render of a page ends before a tile
+              # is ready: the render over the socket gets the tiles.
+              if assigns[:connected?] != false and
+                   Enum.any?(layer.tiles, &(&1.state == "loading")) do
                 Task.start(fn ->
                   Tile.stream_vector_layer(tiles, tile_source, css, layer, fn delta ->
                     Phoenix.LiveView.send_update(pid, LiveMap,
