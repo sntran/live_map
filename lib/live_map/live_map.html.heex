@@ -608,7 +608,7 @@
             if (attribute.name === "id") continue
 
             if (ariaIdReferences.has(attribute.name)) {
-              const value = attribute.value.split(/\\s+/).map(id => ids.get(id) || id).join(" ")
+              const value = attribute.value.split(/\s+/).map(id => ids.get(id) || id).join(" ")
               element.setAttribute(attribute.name, value)
             } else {
               element.setAttribute(attribute.name, replaceFragmentReferences(attribute.value, ids))

@@ -598,6 +598,11 @@ defmodule LiveMapTest do
       assert rendered =~ "live-map-svg-tiles-v1"
       assert rendered =~ "AbortController"
 
+      # The hook gives new names to the IDs of a tile. An ARIA attribute can
+      # have more than one ID, with spaces between them: in a regex literal,
+      # `\\s` is a backslash and an "s", not a space.
+      assert rendered =~ ~S{attribute.value.split(/\s+/)}
+
       assert :binary.match(rendered, ~s(id="live-map-tiles")) <
                :binary.match(rendered, ~s(data-live-map-tile-overrides="true"))
 
