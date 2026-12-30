@@ -28,6 +28,7 @@ defmodule LiveMap.PMTiles do
 
   import Bitwise
 
+  alias LiveMap.HTTP
   alias LiveMap.PMTiles.Cache
 
   # The bytes that the specification gives to the header and the root
@@ -45,7 +46,6 @@ defmodule LiveMap.PMTiles do
   @default_leaf_cache 4
   @table __MODULE__
   @default_user_agent "LiveMap/#{Application.spec(:live_map, :vsn) || "dev"}"
-  @req_module :"Elixir.Req"
 
   @typedoc "The header of an archive."
   @type header :: %{
@@ -531,25 +531,12 @@ defmodule LiveMap.PMTiles do
   end
 
   defp read(url, offset, length, etag, opts) do
-    unless Code.ensure_loaded?(@req_module) do
-      raise ArgumentError, "PMTiles over HTTP require the optional Req dependency"
-    end
-
     headers =
       [{"range", "bytes=#{offset}-#{offset + length - 1}"}] ++
         if(etag, do: [{"if-match", etag}], else: []) ++ user_headers(opts)
 
-    options = [
-      headers: headers,
-      compressed: false,
-      raw: true,
-      decode_body: false,
-      http_errors: :return,
-      retry: false,
-      into: collect(length)
-    ]
-
-    case apply(@req_module, :get, [url, options]) do
+    # The body stops after `length` bytes, also from a server that gives more.
+    case HTTP.get(url, headers, max_bytes: length) do
       {:ok, %{status: 206} = response} ->
         {:ok, body(response, length), strong_etag(response)}
 
@@ -567,8 +554,8 @@ defmodule LiveMap.PMTiles do
       {:ok, %{status: status}} ->
         {:error, {:http_status, status}}
 
-      {:error, exception} ->
-        {:error, exception}
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -580,27 +567,15 @@ defmodule LiveMap.PMTiles do
       else: [{"user-agent", @default_user_agent} | headers]
   end
 
-  # The body stops at `length` bytes, also from a server that gives more.
-  defp collect(length) do
-    fn {:data, data}, {request, response} ->
-      body = IO.iodata_to_binary([response.body || "", data])
-      response = %{response | body: body}
+  defp body(%{body: body}, length) when byte_size(body) > length,
+    do: binary_part(body, 0, length)
 
-      if byte_size(body) >= length,
-        do: {:halt, {request, response}},
-        else: {:cont, {request, response}}
-    end
-  end
-
-  defp body(response, length) do
-    body = IO.iodata_to_binary(response.body || "")
-    if byte_size(body) > length, do: binary_part(body, 0, length), else: body
-  end
+  defp body(%{body: body}, _length), do: body
 
   # Only a strong ETag works with If-Match.
   defp strong_etag(response) do
-    case response.headers["etag"] do
-      [<<"\"", _rest::binary>> = etag | _others] -> etag
+    case List.keyfind(response.headers, "etag", 0) do
+      {_name, <<"\"", _rest::binary>> = etag} -> etag
       _none -> nil
     end
   end

@@ -56,7 +56,9 @@ defmodule LiveMap.MixProject do
   # Run "mix help compile.app" to learn about applications.
   def application do
     [
-      extra_applications: [:crypto, :logger],
+      # A virtual machine with its own `:http_client` needs no HTTP client of
+      # Erlang/OTP.
+      extra_applications: [:crypto, :logger, inets: :optional, ssl: :optional],
       mod: {LiveMap.Application, []}
     ]
   end
@@ -75,7 +77,6 @@ defmodule LiveMap.MixProject do
       {:phoenix, ">= 1.8.0 and < 2.0.0", optional: true},
       {:phoenix_live_view, ">= 1.1.0 and < 2.0.0"},
       {:jason, "~> 1.4"},
-      {:req, "~> 0.6.2 or ~> 0.7", optional: true},
 
       # Test/dev deps
       {:plug_cowboy, "~> 2.8", only: :test},

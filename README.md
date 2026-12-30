@@ -240,8 +240,7 @@ default for backward compatibility:
 ```
 
 Use `rendering-type="vector"` to switch to the built-in OSM vector source
-without configuring `tile_source`. The optional Req dependency is required for
-vector rendering.
+without configuring `tile_source`.
 
 `tile_source` remains supported for backward compatibility and custom tile
 servers. If both attributes are supplied, `rendering-type` selects the built-in
@@ -361,7 +360,7 @@ configuration and the version of the renderer: for a client that has the tile
 (`If-None-Match`), the Plug gets the data of the source and answers `304` with
 no render. Above the source's `max_zoom`, the Plug fetches and
 crops the appropriate parent while styling labels for the requested display
-zoom. The optional Req dependency is required.
+zoom.
 
 The path data of an SVG tile has relative commands, with 3 decimals of the
 tile (0.26 px of a tile of 256 px), and with 4 decimals above the `max_zoom`
@@ -656,18 +655,6 @@ and `$VERSION` placeholders. `version` is only required when the URL contains a
 version placeholder. Absolute HTTP(S) URLs are accepted for every source;
 root-relative URLs are also accepted for browser-loaded raster and SVG sources.
 
-If you use vector sources from another application, include the optional Req
-dependency there as well:
-
-```elixir
-def deps do
-  [
-    {:live_map, "~> 0.0.1"},
-    {:req, "~> 0.6.2"}
-  ]
-end
-```
-
 For server-side tile fetches, configure an identifying default User-Agent:
 
 ```elixir
@@ -677,9 +664,20 @@ config :live_map, :tile_user_agent,
 
 Per-source headers are optional and are merged with that default.
 
-LiveMap asks for vector tiles with gzip or with no compression, also when the
-application has the packages `:brotli` or `:ezstd`. For a server that sends a
-different compression, the error is `:unsupported_content_encoding`.
+LiveMap asks for vector tiles with gzip or with no compression. For a server
+that sends a different compression, the error is
+`:unsupported_content_encoding`.
+
+The server gets the vector tiles and the parts of a PMTiles archive with
+`:httpc`, the HTTP client of Erlang/OTP: LiveMap needs no other package for
+them. To use another client, for example with a proxy, or in a virtual machine
+with no sockets, give a module with the behaviour `LiveMap.HTTP`:
+
+```elixir
+config :live_map, :http_client, MyApp.TileClient
+```
+
+The documentation of `LiveMap.HTTP` has a client that uses Req.
 
 Live components publish each decoded vector source tile as soon as it is ready.
 The first render of a page, before the socket connects, downloads no vector
@@ -733,7 +731,7 @@ To emit self-contained vector SVG, point the CLI at an MVT source:
 - Injected SVG becomes active page DOM. LiveMap intentionally does not sanitize it and preserves embedded elements, styles, scripts, and references while rewriting local IDs. Only inject SVG endpoints you trust as application code; an untrusted source can create an XSS vulnerability.
 - `LiveMap.VectorTile.Plug` never accepts an upstream source from request parameters. Keep its configured source URL and headers trusted, version styles in the endpoint URL, and place a CDN or reverse proxy in front when appropriate.
 - A PMTiles source keeps the directories of its archive in memory, and reads the data of each tile with a request of a range: see "Tiles in a PMTiles archive, and the schema of Protomaps".
-- LiveMap fetches vector tiles through Req and does not write them to disk. The component keeps its recent tiles in memory. For `LiveMap.VectorTile.Plug`, the `Cache-Control` and `ETag` headers let the browser and a CDN keep the tiles: put a cache in front of it to follow the tile policy of the source.
+- LiveMap fetches vector tiles with the HTTP client of Erlang/OTP and does not write them to disk. The component keeps its recent tiles in memory. For `LiveMap.VectorTile.Plug`, the `Cache-Control` and `ETag` headers let the browser and a CDN keep the tiles: put a cache in front of it to follow the tile policy of the source.
 - Remote tile sources can increase server load and can expose SSRF risks if you allow untrusted users to control URLs or headers.
 - LiveMap reads and renders a tile in the process of the request. A large tile at a low zoom can take seconds, and much longer in a VM in WebAssembly: see "Large tiles at low zooms".
 - Continue to display proper OpenStreetMap attribution and follow the upstream tile usage policies for whatever raster or vector service you configure.

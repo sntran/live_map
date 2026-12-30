@@ -7,6 +7,7 @@ defmodule LiveMap.Tile do
 
   alias :math, as: Math
   alias __MODULE__, as: Tile
+  alias LiveMap.HTTP
   alias LiveMap.MVT
 
   @type latitude :: number()
@@ -93,7 +94,6 @@ defmodule LiveMap.Tile do
   @default_mvt_max_zoom 14
   @default_vector_tile_cache_size 64
   @default_user_agent "LiveMap/#{Application.spec(:live_map, :vsn) || "dev"}"
-  @req_module :"Elixir.Req"
 
   @doc """
   Returns the default raster tile source.
@@ -154,15 +154,12 @@ defmodule LiveMap.Tile do
   # The bytes of a tile of a source: from its PMTiles archive, or from the
   # URL of its template.
   defp fetch_source_tile(%{archive: :pmtiles, url: url} = source, tile) do
-    unless String.starts_with?(url, "file://"), do: ensure_req!()
-
     LiveMap.PMTiles.tile(url, tile.z, tile.x, tile.y,
       headers: merge_default_headers(source.headers)
     )
   end
 
   defp fetch_source_tile(source, tile) do
-    ensure_req!()
     fetch_vector_body(expand_url(source, tile), source.headers)
   end
 
@@ -365,7 +362,7 @@ defmodule LiveMap.Tile do
   Normalizes a tile source and prepares renderable tile layer data.
 
   Raster sources are expanded into `<image>` tile entries. Vector sources are
-  fetched with Req, decoded through LiveMap's internal MVT decoder, and returned
+  fetched, decoded through LiveMap's internal MVT decoder, and returned
   as shared SVG definitions plus per-tile `<use>` entries.
 
   Examples:
@@ -391,8 +388,6 @@ defmodule LiveMap.Tile do
         }
 
       :mvt ->
-        ensure_req!()
-
         definitions = layer_definitions(existing_layer)
         definition_order = layer_definition_order(existing_layer, definitions)
         cached_tiles = layer_cached_tiles(existing_layer, definitions)
@@ -706,30 +701,22 @@ defmodule LiveMap.Tile do
     {request, result}
   end
 
-  # The reader of the tiles knows gzip only. With `compressed: true`, Req also
-  # asks for brotli and zstd when the application has their packages.
+  # The reader of the tiles knows gzip only.
   defp fetch_vector_body(url, headers) do
-    options = [
-      headers: headers |> merge_default_headers() |> put_new_header("accept-encoding", "gzip"),
-      compressed: false,
-      raw: true,
-      decode_body: false,
-      http_errors: :return,
-      retry: false
-    ]
+    headers = headers |> merge_default_headers() |> put_new_header("accept-encoding", "gzip")
 
-    case apply(@req_module, :get, [url, options]) do
-      {:ok, %{status: status} = response} when status >= 200 and status < 300 ->
+    case HTTP.get(url, headers) do
+      {:ok, %{status: status} = response} when status in 200..299 ->
         case unknown_encoding(response) do
-          nil -> {:ok, normalize_response_body(Map.get(response, :body, ""))}
+          nil -> {:ok, response.body}
           encoding -> {:error, {:unsupported_content_encoding, encoding}}
         end
 
-      {:ok, %{status: status}} when is_integer(status) ->
+      {:ok, %{status: status}} ->
         {:error, {:http_status, status}}
 
-      {:error, exception} ->
-        {:error, normalize_req_error(exception)}
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -737,8 +724,7 @@ defmodule LiveMap.Tile do
   # The other names are not errors: some servers give a wrong name to data
   # that the reader knows.
   defp unknown_encoding(response) do
-    response.headers
-    |> Map.get("content-encoding", [])
+    for({"content-encoding", value} <- response.headers, do: value)
     |> Enum.flat_map(&String.split(&1, ","))
     |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
     |> Enum.find(&(&1 in ["br", "zstd"]))
@@ -1070,37 +1056,6 @@ defmodule LiveMap.Tile do
     if Enum.any?(headers, fn {name, _value} -> String.downcase(name) == new_name end),
       do: headers,
       else: [{new_name, value} | headers]
-  end
-
-  defp normalize_response_body(body) when is_binary(body), do: body
-  defp normalize_response_body(body) when is_list(body), do: IO.iodata_to_binary(body)
-
-  defp normalize_response_body(body),
-    do: raise(ArgumentError, "unexpected vector tile response body: #{inspect(body)}")
-
-  defp normalize_req_error(%{reason: reason}) when is_atom(reason), do: reason
-  defp normalize_req_error(exception), do: Exception.message(exception)
-
-  defp ensure_req! do
-    case Code.ensure_loaded(@req_module) do
-      {:module, _module} ->
-        case Application.ensure_all_started(:req) do
-          {:ok, _apps} -> :ok
-          {:error, reason} -> raise RuntimeError, missing_req_message(reason)
-        end
-
-      {:error, _reason} ->
-        raise RuntimeError, missing_req_message(:not_loaded)
-    end
-  end
-
-  defp missing_req_message(reason) do
-    """
-    Vector tile sources require the optional Req dependency at runtime.
-
-    Add {:req, "~> 0.6.2"} to your application's dependencies, or switch the source to a raster URL.
-    Req startup failure: #{inspect(reason)}
-    """
   end
 
   defp vector_tile_concurrency do

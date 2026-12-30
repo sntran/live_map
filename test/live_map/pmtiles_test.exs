@@ -407,8 +407,7 @@ defmodule LiveMap.PMTilesTest do
       assert PMTiles.tile(server.base_url <> "/none.pmtiles", 0, 0, 0) ==
                {:error, {:http_status, 404}}
 
-      assert {:error, %{__exception__: true}} =
-               PMTiles.tile("http://127.0.0.1:1/map.pmtiles", 0, 0, 0)
+      assert PMTiles.tile("http://127.0.0.1:1/map.pmtiles", 0, 0, 0) == {:error, :econnrefused}
     end
 
     test "the header fields of the requests" do
