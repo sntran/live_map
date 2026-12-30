@@ -27,6 +27,7 @@ defmodule LiveMap.Tile do
   @type prepared_tile_layer :: %{
           required(:source) => source(),
           required(:defs) => list(),
+          optional(:def_ids) => list(String.t()),
           optional(:definitions) => map(),
           optional(:definition_order) => list(String.t()),
           optional(:cached_tiles) => %{optional(String.t()) => map()},
@@ -1355,6 +1356,7 @@ defmodule LiveMap.Tile do
 
     layer
     |> Map.put(:defs, Enum.map(visible, & &1.content))
+    |> Map.put(:def_ids, Enum.map(visible, & &1.id))
     |> Map.put(:definitions, definitions)
     |> Map.put(:definition_order, order)
   end

@@ -43,6 +43,31 @@ defmodule LiveMapTestApp do
     end
   end
 
+  # A map of the vector tiles of the URL in the session, 2 tiles wide.
+  defmodule VectorMap do
+    use Phoenix.LiveView
+
+    def mount(_params, %{"url" => url}, socket),
+      do: {:ok, assign(socket, url: url, center: {0, 0})}
+
+    def handle_event("center", %{"longitude" => longitude}, socket),
+      do: {:noreply, assign(socket, :center, {0, longitude})}
+
+    def render(assigns) do
+      ~H"""
+      <.live_component
+        module={LiveMap}
+        id="live-map"
+        width={512}
+        height={256}
+        zoom={3}
+        center={@center}
+        tile_source={%{url: @url}}
+      />
+      """
+    end
+  end
+
   defmodule Endpoint do
     use Phoenix.Endpoint, otp_app: :live_map
 

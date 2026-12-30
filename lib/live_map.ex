@@ -281,6 +281,16 @@ defmodule LiveMap do
     """
   end
 
+  # The definitions of the vector tiles, each with its key. With the ID as
+  # the key, a definition that goes does not move the others in the list,
+  # so LiveView does not send them again.
+  defp tile_definitions(%{def_ids: ids, defs: defs}), do: Enum.zip(ids, defs)
+  defp tile_definitions(%{defs: defs}), do: Enum.with_index(defs, &{&2, &1})
+
+  attr(:content, :any, required: true)
+
+  defp tile_definition(assigns), do: ~H"{@content}"
+
   # An SVG tile: the hook puts its SVG into the page. A tile of the first
   # render of the page (for a browser with no JavaScript yet) also has
   # the tile as an image; the hook waits for that image, and takes the
@@ -673,6 +683,7 @@ defmodule LiveMap do
 
         {Map.take(layer_result, [
            :defs,
+           :def_ids,
            :definitions,
            :definition_order,
            :cached_tiles,

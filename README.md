@@ -200,7 +200,8 @@ update for each move, not all of the points of its lines again. When new
 tiles come into the view, LiveView sends only the new tiles: each tile has
 a key from its place in the lists of the tiles (`:key`), and an id from
 its zoom and its place, so the browser keeps the tiles that stay in the
-view, with their images.
+view, with their images. The SVG of each tile of an MVT source has a key
+too, so a tile that stays in the view is not sent again.
 
 The id of each group has the zoom and the cell of the origin
 (`MAP_ID-tile-layer-ZOOM-X-Y`). A new zoom or a new cell gives new groups.

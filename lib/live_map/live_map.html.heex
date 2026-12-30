@@ -75,9 +75,11 @@
     <title>Tile Layer</title>
 
     <defs :if={@tile_layer.defs != []}>
-      <%= for definition <- @tile_layer.defs do %>
-        <%= definition %>
-      <% end %>
+      <.tile_definition
+        :for={{id, content} <- tile_definitions(@tile_layer)}
+        :key={id}
+        content={content}
+      />
     </defs>
 
     <g id={"#{@id}-tile-layer-#{@layer_key}"} class="live-map-layer" style={@layer_style}>

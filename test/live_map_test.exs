@@ -769,6 +769,91 @@ defmodule LiveMapTest do
     end
   end
 
+  describe "vector tiles" do
+    setup do
+      server = LiveMap.TestTileServer.start_link()
+      on_exit(fn -> LiveMap.TestTileServer.stop(server) end)
+
+      tile =
+        "fixtures/shortbread_fixture.mvt.base64"
+        |> Path.expand(__DIR__)
+        |> File.read!()
+        |> String.trim()
+        |> Base.decode64!()
+
+      paths = for x <- 3..5, y <- 3..4, do: "/3/#{x}/#{y}.mvt"
+
+      for path <- paths,
+          do:
+            LiveMap.TestTileServer.put_responses(server, path, [{200, [], tile}, {200, [], tile}])
+
+      {:ok, view, _html} =
+        live_isolated(build_conn(), LiveMapTestApp.VectorMap,
+          session: %{"url" => server.base_url <> "/{z}/{x}/{y}.mvt"}
+        )
+
+      :erlang.trace(view.pid, true, [:send])
+      await_tiles(view)
+
+      %{server: server, view: view}
+    end
+
+    test "a pan sends only the tiles that come into the view", %{view: view} do
+      sent_tiles(view)
+
+      # One tile to the east: the tiles of column 3 go, column 4 stays.
+      render_hook(view, "center", %{"longitude" => 45})
+      await_tiles(view)
+      assert sent_tiles(view) == ["3/5/3", "3/5/4"]
+
+      render_hook(view, "center", %{"longitude" => 0})
+      await_tiles(view)
+      assert sent_tiles(view) == ["3/3/3", "3/3/4"]
+    end
+
+    # Waits until no tile of the map is in progress.
+    defp await_tiles(view, tries \\ 200) do
+      html = render(view)
+      refute html =~ ~s(data-live-map-tile-state="error")
+
+      if html =~ ~s(data-live-map-tile-state="loading") do
+        assert tries > 0, "the tiles are not ready"
+        Process.sleep(10)
+        await_tiles(view, tries - 1)
+      end
+    end
+
+    # The tiles with their SVG in the diffs of the view since the last call.
+    defp sent_tiles(view) do
+      reference = :erlang.trace_delivered(view.pid)
+      view |> sent_payloads(reference) |> Enum.flat_map(&svg_tiles/1) |> Enum.sort()
+    end
+
+    defp sent_payloads(view, reference) do
+      pid = view.pid
+
+      receive do
+        {:trace, ^pid, :send, %{payload: payload}, _to} ->
+          [payload | sent_payloads(view, reference)]
+
+        {:trace_delivered, ^pid, ^reference} ->
+          []
+      end
+    end
+
+    defp svg_tiles(%{} = diff), do: diff |> Map.to_list() |> svg_tiles()
+    defp svg_tiles(items) when is_list(items), do: Enum.flat_map(items, &svg_tiles/1)
+    defp svg_tiles(item) when is_tuple(item), do: item |> Tuple.to_list() |> svg_tiles()
+
+    defp svg_tiles(text) when is_binary(text) do
+      ~r/<svg id="live-map-vector-source-[^"]*" data-live-map-source-tile="([^"]*)"/
+      |> Regex.scan(text, capture: :all_but_first)
+      |> List.flatten()
+    end
+
+    defp svg_tiles(_other), do: []
+  end
+
   describe "map controls" do
     setup do
       [conn: Phoenix.ConnTest.build_conn()]
