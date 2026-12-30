@@ -38,7 +38,9 @@ defmodule LiveMap.Tile do
         }
 
   @type vector_tile_delta :: %{
+          optional(:def_id) => String.t(),
           optional(:definition) => map(),
+          optional(:error) => map(),
           required(:tiles) => list(map())
         }
 
@@ -457,7 +459,7 @@ defmodule LiveMap.Tile do
           list(map()),
           map(),
           String.t(),
-          prepared_tile_layer(),
+          %{required(:tiles) => list(map()), optional(any()) => any()},
           (vector_tile_delta() -> any())
         ) :: :ok
   def stream_vector_layer(tiles, source, custom_css, prepared_layer, on_result)
@@ -479,7 +481,8 @@ defmodule LiveMap.Tile do
   @doc false
   @spec merge_vector_delta(map(), vector_tile_delta()) :: map()
   def merge_vector_delta(layer, delta) do
-    replacement_tiles = Map.new(delta.tiles, &{&1.display_tile, &1})
+    new_tiles = delta.tiles ++ waiting_tiles(layer.tiles, delta)
+    replacement_tiles = Map.new(new_tiles, &{&1.display_tile, &1})
 
     tiles =
       Enum.map(layer.tiles, fn tile ->
@@ -496,22 +499,49 @@ defmodule LiveMap.Tile do
     cache_order = layer_cache_order(layer, cached_tiles)
 
     {cached_tiles, cache_order} =
-      cache_ready_tiles(cached_tiles, cache_order, delta.tiles, definitions)
+      cache_ready_tiles(cached_tiles, cache_order, new_tiles, definitions)
 
     layer
     |> Map.put(:tiles, tiles)
     |> put_vector_cache(definitions, definition_order, cached_tiles, cache_order)
   end
 
+  # The tiles that wait for the definition of a delta, but came into the view
+  # after its request: the delta does not have them.
+  defp waiting_tiles(tiles, %{def_id: def_id} = delta) do
+    for %{state: "loading", request: %{def_id: ^def_id} = request} <- tiles do
+      case delta do
+        %{error: error} -> prepare_error_tile(request.display_tile, error)
+        _ready -> prepare_vector_tile(request.display_tile, request)
+      end
+    end
+  end
+
+  defp waiting_tiles(_tiles, _delta), do: []
+
   @doc false
-  @spec complete_vector_layer(map()) :: map()
-  def complete_vector_layer(layer) do
+  # The tiles of a layer that wait for a definition that no request in
+  # `requests`, a map with the IDs of the definitions as its keys, gets.
+  @spec tiles_to_request(map(), map()) :: list(map())
+  def tiles_to_request(layer, requests) do
+    Enum.filter(layer.tiles, fn tile ->
+      tile.state == "loading" and not is_map_key(requests, tile[:request][:def_id])
+    end)
+  end
+
+  @doc false
+  # The tiles that still wait when the requests end are errors, but not the
+  # tiles of the other `requests`.
+  @spec complete_vector_layer(map(), map()) :: map()
+  def complete_vector_layer(layer, requests \\ %{}) do
     error = sanitize_error(:fetch, :task_exit)
+    lost = layer |> tiles_to_request(requests) |> MapSet.new(& &1.display_tile)
 
     tiles =
-      Enum.map(layer.tiles, fn
-        %{state: "loading"} = tile -> prepare_error_tile(tile, error)
-        tile -> tile
+      Enum.map(layer.tiles, fn tile ->
+        if MapSet.member?(lost, tile[:display_tile]),
+          do: prepare_error_tile(tile, error),
+          else: tile
       end)
 
     %{layer | tiles: tiles}
@@ -753,12 +783,12 @@ defmodule LiveMap.Tile do
     if Map.has_key?(definitions, request.def_id) do
       {prepare_vector_tile(display_tile, request), nil}
     else
-      prepare_loading_tile(display_tile)
+      prepare_loading_tile(display_tile, request.def_id)
       |> maybe_put_parent_placeholder(tile, cached_tiles, definitions)
     end
   end
 
-  defp prepare_loading_tile(display_tile) do
+  defp prepare_loading_tile(display_tile, def_id) do
     %{
       type: :svg_use,
       state: "loading",
@@ -770,7 +800,8 @@ defmodule LiveMap.Tile do
       height: display_tile.height,
       view_box: "0 0 256 256",
       def_id: "loading-#{display_tile.display_tile}",
-      source_tile: format_source_tile(display_tile.source_tile)
+      source_tile: format_source_tile(display_tile.source_tile),
+      request: %{def_id: def_id, display_tile: display_tile}
     }
   end
 
@@ -803,6 +834,7 @@ defmodule LiveMap.Tile do
     }
 
     %{
+      def_id: request.def_id,
       definition: definition,
       tiles: Enum.map(request.display_tiles, &prepare_vector_tile(&1, request))
     }
@@ -810,6 +842,8 @@ defmodule LiveMap.Tile do
 
   defp prepare_vector_delta(request, {:error, error_meta}) do
     %{
+      def_id: request.def_id,
+      error: error_meta,
       tiles: Enum.map(request.display_tiles, &prepare_error_tile(&1, error_meta))
     }
   end

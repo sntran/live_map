@@ -800,7 +800,7 @@ defmodule LiveMapTest do
       :erlang.trace(view.pid, true, [:send])
       await_tiles(view)
 
-      %{server: server, view: view}
+      %{server: server, view: view, tile: tile}
     end
 
     test "the first render of a page downloads no tiles", %{server: server} do
@@ -820,6 +820,74 @@ defmodule LiveMapTest do
       render_hook(view, "center", %{"longitude" => 0})
       await_tiles(view)
       assert sent_tiles(view) == ["3/3/3", "3/3/4"]
+    end
+
+    test "quick pans get each tile one time", %{server: server, view: view, tile: tile} do
+      # The tiles of the east are slow: the pans end before the tiles are ready.
+      for x <- 6..7, y <- 3..4 do
+        slow = {200, [], tile, 200}
+        LiveMap.TestTileServer.put_responses(server, "/3/#{x}/#{y}.mvt", [slow, slow, slow])
+      end
+
+      # The columns 6 and 7, then 7 and 8 (the column 0 of the next world),
+      # then 6 and 7 again.
+      for y <- 3..4,
+          do:
+            LiveMap.TestTileServer.put_responses(server, "/3/0/#{y}.mvt", [{200, [], tile, 200}])
+
+      for longitude <- [135, 180, 135],
+          do: render_hook(view, "center", %{"longitude" => longitude})
+
+      assert render(view) =~ ~s(data-live-map-tile-state="loading")
+      await_tiles(view)
+
+      for x <- [6, 7, 0], y <- 3..4 do
+        assert {x, y, LiveMap.TestTileServer.request_count(server, "/3/#{x}/#{y}.mvt")} ==
+                 {x, y, 1}
+      end
+
+      # The tiles of the pan in the middle are in the cache, also the ones that
+      # came when they were not in the view.
+      render_hook(view, "center", %{"longitude" => 180})
+      await_tiles(view)
+      assert LiveMap.TestTileServer.request_count(server, "/3/0/3.mvt") == 1
+    end
+
+    test "a tile that fails is in progress no more: the next pan asks for it again", %{
+      server: server,
+      view: view,
+      tile: tile
+    } do
+      for y <- 3..4 do
+        LiveMap.TestTileServer.put_responses(server, "/3/6/#{y}.mvt", [
+          {500, [], "failure", 100},
+          {200, [], tile}
+        ])
+      end
+
+      for y <- 3..4,
+          do: LiveMap.TestTileServer.put_responses(server, "/3/7/#{y}.mvt", [{200, [], tile}])
+
+      # Two renders wait for the same tiles, and both get the error.
+      render_hook(view, "center", %{"longitude" => 90})
+      render_hook(view, "center", %{"longitude" => 90.01})
+      wait_until(fn -> render(view) =~ ~s(data-live-map-tile-state="error") end)
+      wait_until(fn -> not (render(view) =~ ~s(data-live-map-tile-state="loading")) end)
+
+      render_hook(view, "center", %{"longitude" => 0})
+      render_hook(view, "center", %{"longitude" => 90})
+      await_tiles(view)
+
+      for y <- 3..4,
+          do: assert(LiveMap.TestTileServer.request_count(server, "/3/6/#{y}.mvt") == 2)
+    end
+
+    defp wait_until(condition, tries \\ 200) do
+      unless condition.() do
+        assert tries > 0, "the condition is never true"
+        Process.sleep(10)
+        wait_until(condition, tries - 1)
+      end
     end
 
     # Waits until no tile of the map is in progress.
@@ -2080,6 +2148,47 @@ defmodule LiveMapTest do
              LiveMap.update(%{tile_layer_complete: true, async_ref: :current}, socket)
 
     assert [%{state: "error", error_reason: "task-exit"}] = updated.assigns.tile_layer.tiles
+  end
+
+  test "the end of the requests of a render touches only the tiles of these requests" do
+    loading = fn id ->
+      %{
+        type: :svg_use,
+        state: "loading",
+        display_tile: id,
+        z: 0,
+        x: 0,
+        y: 0,
+        width: 256,
+        height: 256,
+        view_box: "0 0 256 256",
+        def_id: "loading-#{id}",
+        source_tile: id,
+        request: %{def_id: "def-#{id}"}
+      }
+    end
+
+    socket = %Phoenix.LiveView.Socket{
+      assigns: %{
+        async_ref: :second,
+        tile_requests: %{"def-1/0/0" => :first, "def-1/1/0" => :second},
+        tile_layer: %{defs: [], tiles: [loading.("1/0/0"), loading.("1/1/0")]},
+        __changed__: %{}
+      }
+    }
+
+    states = fn socket -> Enum.map(socket.assigns.tile_layer.tiles, & &1.state) end
+
+    assert {:ok, first} = LiveMap.update(%{tile_layer_complete: true, async_ref: :first}, socket)
+    assert states.(first) == ["error", "loading"]
+    assert first.assigns.tile_requests == %{"def-1/1/0" => :second}
+
+    assert {:ok, second} = LiveMap.update(%{tile_layer_complete: true, async_ref: :second}, first)
+    assert states.(second) == ["error", "error"]
+    assert second.assigns.tile_requests == %{}
+
+    # A reference that has no requests changes nothing.
+    assert {:ok, ^socket} = LiveMap.update(%{tile_layer_complete: true, async_ref: :old}, socket)
   end
 
   test "renders MVT source async" do

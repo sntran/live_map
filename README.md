@@ -689,7 +689,9 @@ config :live_map, :vector_tile_concurrency, 4
 ```
 
 Decoded vector tiles are retained in a per-map LRU cache, so panning back to a
-recent area does not fetch or decode those tiles again. While zooming in, the
+recent area does not fetch or decode those tiles again. A quick pan does not
+fetch a tile again that is still in progress for the view before it: the tile
+goes into the new view when it is ready. While zooming in, the
 nearest cached parent tile is cropped and scaled as a placeholder until the
 requested child tile finishes loading. The cache defaults to 64 display tiles;
 set it to `0` to disable retention or tune it for the memory available to each

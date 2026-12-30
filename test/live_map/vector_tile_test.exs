@@ -366,6 +366,45 @@ defmodule LiveMap.VectorTileTest do
     assert_receive :stream_complete
   end
 
+  test "a tile that comes into the view waits for the source tile in progress", %{server: server} do
+    source = %{url: server.base_url <> "/{z}/{x}/{y}.mvt", max_zoom: 1}
+
+    # Two tiles of zoom 2 come from the source tile 1/0/0. The second one comes
+    # into the view after the request of the first one.
+    first = Tile.prepare_layer([%{x: 0, y: 0, z: 2}], source)
+    [%{request: %{def_id: def_id}}] = first.tiles
+    second = Tile.prepare_layer([%{x: 1, y: 0, z: 2}], source, first)
+    assert Tile.tiles_to_request(second, %{def_id => :first}) == []
+    assert Tile.tiles_to_request(second, %{}) == second.tiles
+
+    LiveMap.TestTileServer.put_responses(server, "/1/0/0.mvt", [
+      {200, [], shortbread_tile()},
+      {500, [], "failure"}
+    ])
+
+    delta = fn ->
+      parent = self()
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        Tile.stream_vector_layer([%{x: 0, y: 0, z: 2}], source, "", first, &send(parent, &1))
+      end)
+
+      assert_receive %{def_id: ^def_id} = delta
+      delta
+    end
+
+    ready = Tile.merge_vector_delta(second, delta.())
+    assert [%{state: "ready", display_tile: "2/1/0", def_id: ^def_id} = tile] = ready.tiles
+    assert IO.iodata_to_binary(tile.view_box) == "0.5 0 0.5 0.5"
+    # Both tiles are in the cache: no request for them after a new pan.
+    assert Map.keys(ready.cached_tiles) == ["2/0/0", "2/1/0"]
+
+    failed = Tile.merge_vector_delta(second, delta.())
+
+    assert [%{state: "error", display_tile: "2/1/0", error_reason: "http-status-500"}] =
+             failed.tiles
+  end
+
   test "direct render waits for vector preparation", %{server: server} do
     LiveMap.TestTileServer.put_responses(server, "/0/0/0.mvt", [
       {200, [{"cache-control", "max-age=60"}], shortbread_tile()}

@@ -71,7 +71,8 @@ defmodule LiveMap do
 
     if same_request? or same_cache? do
       tile_layer = Tile.merge_vector_delta(socket.assigns.tile_layer, delta)
-      {:ok, assign(socket, :tile_layer, tile_layer)}
+      requests = Map.delete(socket.assigns[:tile_requests] || %{}, delta[:def_id])
+      {:ok, assign(socket, tile_layer: tile_layer, tile_requests: requests)}
     else
       {:ok, socket}
     end
@@ -86,9 +87,15 @@ defmodule LiveMap do
     end
   end
 
+  # The requests of a render end. A later render can wait for a tile of these
+  # requests too, and has its own requests for the other tiles.
   def update(%{tile_layer_complete: true, async_ref: ref}, socket) do
-    if socket.assigns[:async_ref] == ref do
-      {:ok, assign(socket, :tile_layer, Tile.complete_vector_layer(socket.assigns.tile_layer))}
+    requests = socket.assigns[:tile_requests] || %{}
+    others = Map.reject(requests, fn {_def_id, owner} -> owner == ref end)
+
+    if socket.assigns[:async_ref] == ref or map_size(others) < map_size(requests) do
+      tile_layer = Tile.complete_vector_layer(socket.assigns.tile_layer, others)
+      {:ok, assign(socket, tile_layer: tile_layer, tile_requests: others)}
     else
       {:ok, socket}
     end
@@ -634,7 +641,7 @@ defmodule LiveMap do
         assigns[:rendered_tile_source] != tile_source or
         assigns[:computed_css] != css
 
-    {tile_layer, ref} =
+    {tile_layer, ref, tile_requests} =
       if needs_new_layer? do
         existing_layer = assigns[:tile_layer]
 
@@ -645,43 +652,33 @@ defmodule LiveMap do
         layer_to_diff = if can_reuse_layer?, do: existing_layer, else: %{defs: [], tiles: []}
 
         layer = Tile.prepare_layer(tiles, tile_source, layer_to_diff)
-        sync? = assigns[:sync] || false
         new_ref = make_ref()
 
-        layer_result =
-          if layer.source.type == :mvt do
-            if sync? do
-              Tile.fetch_vector_layer(tiles, tile_source, css, layer_to_diff)
-            else
-              pid = self()
+        # The definitions of the tiles in progress, each with the reference of
+        # its request: a quick move of the map asks for them only one time.
+        requests = if can_reuse_layer?, do: assigns[:tile_requests] || %{}, else: %{}
+
+        {layer_result, requests} =
+          cond do
+            layer.source.type != :mvt ->
+              {layer, %{}}
+
+            assigns[:sync] ->
+              {Tile.fetch_vector_layer(tiles, tile_source, css, layer_to_diff), %{}}
+
+            # The process of the first render of a page ends before a tile
+            # is ready: the render over the socket gets the tiles.
+            assigns[:connected?] == false ->
+              {layer, %{}}
+
+            true ->
+              new_tiles = Tile.tiles_to_request(layer, requests)
               map_id = assigns[:id] || "live-map"
 
-              # The process of the first render of a page ends before a tile
-              # is ready: the render over the socket gets the tiles.
-              if assigns[:connected?] != false and
-                   Enum.any?(layer.tiles, &(&1.state == "loading")) do
-                Task.start(fn ->
-                  Tile.stream_vector_layer(tiles, tile_source, css, layer, fn delta ->
-                    Phoenix.LiveView.send_update(pid, LiveMap,
-                      id: map_id,
-                      async_ref: new_ref,
-                      tile_cache_context: tile_cache_context,
-                      tile_layer_delta: delta
-                    )
-                  end)
+              if new_tiles != [],
+                do: stream_tiles(map_id, new_ref, tiles, tile_cache_context, new_tiles)
 
-                  Phoenix.LiveView.send_update(pid, LiveMap,
-                    id: map_id,
-                    async_ref: new_ref,
-                    tile_layer_complete: true
-                  )
-                end)
-              end
-
-              layer
-            end
-          else
-            layer
+              {layer, Map.merge(requests, Map.new(new_tiles, &{&1.request.def_id, new_ref}))}
           end
 
         {Map.take(layer_result, [
@@ -692,9 +689,9 @@ defmodule LiveMap do
            :cached_tiles,
            :cache_order,
            :tiles
-         ]), new_ref}
+         ]), new_ref, requests}
       else
-        {assigns[:tile_layer], assigns[:async_ref]}
+        {assigns[:tile_layer], assigns[:async_ref], assigns[:tile_requests] || %{}}
       end
 
     center_x = Tile.x(longitude, zoom) * 256.0
@@ -753,6 +750,7 @@ defmodule LiveMap do
       |> Map.put(:tile_cache_context, tile_cache_context)
       |> Map.put(:tile_layer, tile_layer)
       |> Map.put(:async_ref, ref)
+      |> Map.put(:tile_requests, tile_requests)
       |> Map.put(:shape_overlays, shape_overlays)
       |> Map.put(:shape_projections, shape_projections)
       |> Map.put(
@@ -766,6 +764,24 @@ defmodule LiveMap do
       |> Map.put(:live_map_prepared, true)
 
     put_assigns(socket_or_assigns, base_assigns)
+  end
+
+  # Gets the new tiles of a render in a process of its own, and sends each one
+  # to the map when it is ready. The message of the end always goes out: with
+  # no such message, a lost tile stays in progress.
+  defp stream_tiles(map_id, ref, tiles, {tile_source, css} = context, new_tiles) do
+    pid = self()
+    update = &Phoenix.LiveView.send_update(pid, LiveMap, [id: map_id, async_ref: ref] ++ &1)
+
+    Task.start(fn ->
+      try do
+        Tile.stream_vector_layer(tiles, tile_source, css, %{tiles: new_tiles}, fn delta ->
+          update.(tile_cache_context: context, tile_layer_delta: delta)
+        end)
+      after
+        update.(tile_layer_complete: true)
+      end
+    end)
   end
 
   defp prepare_background_layer(assigns, tiles, base_style, zoom) do
