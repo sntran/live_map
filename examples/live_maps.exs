@@ -1,8 +1,8 @@
 Mix.install([
-  {:phoenix, "~> 1.8"},
-  {:phoenix_html, "~> 4.3"},
-  {:phoenix_live_view, "~> 1.1"},
-  {:plug_cowboy, "~> 2.8"},
+  {:phoenix, "~> 1.8.19"},
+  {:phoenix_html, "~> 4.4"},
+  {:phoenix_live_view, "~> 1.2.18"},
+  {:plug_cowboy, "~> 2.9"},
   {:jason, "~> 1.4"},
   {:live_map, path: Path.expand("..", __DIR__)}
 ])
@@ -27,8 +27,8 @@ defmodule LiveMapExample.Layouts do
         {@inner_content}
 
         <script type="module">
-          import {Socket} from "https://esm.sh/phoenix@1.8.1"
-          import {LiveSocket} from "https://esm.sh/phoenix_live_view@1.1.27"
+          import {Socket} from "https://esm.sh/phoenix@1.8.19"
+          import {LiveSocket} from "https://esm.sh/phoenix_live_view@1.2.18"
 
           const Hooks = {}
 
