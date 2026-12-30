@@ -9,6 +9,10 @@ defmodule LiveMap.VectorTile.Plug do
   The endpoint negotiates gzip responses by default. Set `compress: false` when
   compression is handled by a reverse proxy or CDN.
 
+  The `ETag` of a tile comes from the data of its source, the configuration and
+  the version of the renderer. When the client has the tile (`If-None-Match`),
+  the Plug gets the data of the source and answers `304` with no render.
+
   Rendered tiles are not retained in process. Applications can compose this
   Plug behind their preferred cache by initializing it once and calling it
   after a cache miss.
@@ -43,8 +47,10 @@ defmodule LiveMap.VectorTile.Plug do
     max_age = non_negative_option!(opts, :max_age, @default_max_age)
     compress = boolean_option!(opts, :compress, true)
 
+    # The same on each node and after each restart: the order of the keys of a
+    # map is not, without `:deterministic`.
     profile =
-      :crypto.hash(:sha256, :erlang.term_to_binary({source, base_style, styles}))
+      :crypto.hash(:sha256, :erlang.term_to_binary({source, custom_css}, [:deterministic]))
       |> Base.encode16(case: :lower)
 
     %{
@@ -73,71 +79,64 @@ defmodule LiveMap.VectorTile.Plug do
     |> send_error(405, "method not allowed")
   end
 
+  # The ETag comes from the data of the source, so a client that has the tile
+  # gets its answer before the render and the compression.
   defp serve_tile(conn, config, zoom, x, y) do
-    result =
-      case VectorTile.render(config.source, zoom, x, y,
-             custom_css: config.custom_css,
-             id_prefix: "live-map-vector-tile-#{config.profile}-#{zoom}-#{x}-#{y}"
-           ) do
-        {:ok, body} ->
-          etag = ~s("#{Base.encode16(:crypto.hash(:sha256, body), case: :lower)}")
-          {:ok, response(body, etag, config.compress)}
+    gzip? = config.compress and accepts_gzip?(conn)
 
-        {:error, reason} ->
-          {:error, reason}
-      end
-
-    case result do
-      {:ok, response} -> send_svg(conn, config, response)
-      {:error, reason} -> log_and_send_failure(conn, zoom, x, y, reason)
-    end
-  end
-
-  defp send_svg(conn, config, response) do
-    {body, etag, content_encoding} = select_representation(conn, response)
-
-    conn =
+    with {:ok, data} <- VectorTile.fetch(config.source, zoom, x, y),
+         etag = etag(config, "#{zoom}/#{x}/#{y}", data, gzip?),
+         {:ok, status, body} <- representation(conn, config, {zoom, x, y}, data, etag, gzip?) do
       conn
       |> put_resp_content_type("image/svg+xml", "utf-8")
       |> put_resp_header("cache-control", "public, max-age=#{config.max_age}")
       |> put_resp_header("vary", "accept-encoding")
       |> put_resp_header("etag", etag)
-      |> maybe_put_content_encoding(content_encoding)
-
-    if etag_matches?(conn, etag) do
-      send_resp(conn, 304, "")
+      |> maybe_put_content_encoding(gzip?)
+      |> send_resp(status, body)
     else
-      send_resp(conn, 200, if(conn.method == "HEAD", do: "", else: body))
+      {:error, reason} -> log_and_send_failure(conn, zoom, x, y, reason)
     end
   end
 
-  defp response(body, etag, false), do: %{body: body, etag: etag}
+  defp representation(conn, config, {zoom, x, y}, data, etag, gzip?) do
+    known = if_none_match(conn)
 
-  defp response(body, etag, true) do
-    gzip_body = :zlib.gzip(body)
-
-    if byte_size(gzip_body) < byte_size(body) do
-      gzip_etag = ~s("#{Base.encode16(:crypto.hash(:sha256, gzip_body), case: :lower)}")
-      %{body: body, etag: etag, gzip_body: gzip_body, gzip_etag: gzip_etag}
+    if etag in known do
+      {:ok, 304, ""}
     else
-      %{body: body, etag: etag}
+      options = [
+        custom_css: config.custom_css,
+        id_prefix: "live-map-vector-tile-#{config.profile}-#{zoom}-#{x}-#{y}"
+      ]
+
+      with {:ok, svg} <- VectorTile.render_data(data, config.source, zoom, x, y, options) do
+        cond do
+          # Each tile matches "*", but only a render tells if there is one.
+          "*" in known -> {:ok, 304, ""}
+          conn.method == "HEAD" -> {:ok, 200, ""}
+          gzip? -> {:ok, 200, :zlib.gzip(svg)}
+          true -> {:ok, 200, svg}
+        end
+      end
     end
   end
 
-  defp select_representation(
-         conn,
-         %{body: body, etag: etag, gzip_body: gzip_body, gzip_etag: gzip_etag}
-       ) do
-    if accepts_gzip?(conn), do: {gzip_body, gzip_etag, "gzip"}, else: {body, etag, nil}
+  # All that makes the bytes of a response: the source and the CSS (in the
+  # profile), the code of the renderer, the place of the tile, its data, and
+  # the compression.
+  defp etag(config, tile, data, gzip?) do
+    hash =
+      :crypto.hash(:sha256, [config.profile, VectorTile.renderer_version(), tile, ?:, data])
+      |> Base.encode16(case: :lower)
+
+    if gzip?, do: ~s("#{hash}-gzip"), else: ~s("#{hash}")
   end
 
-  defp select_representation(_conn, %{body: body, etag: etag}), do: {body, etag, nil}
+  defp maybe_put_content_encoding(conn, false), do: conn
 
-  defp maybe_put_content_encoding(conn, nil), do: conn
-
-  defp maybe_put_content_encoding(conn, encoding) do
-    put_resp_header(conn, "content-encoding", encoding)
-  end
+  defp maybe_put_content_encoding(conn, true),
+    do: put_resp_header(conn, "content-encoding", "gzip")
 
   defp accepts_gzip?(conn) do
     conn
@@ -187,14 +186,12 @@ defmodule LiveMap.VectorTile.Plug do
     end
   end
 
-  defp etag_matches?(conn, etag) do
+  # The ETags of the tiles that the client has.
+  defp if_none_match(conn) do
     conn
     |> get_req_header("if-none-match")
     |> Enum.flat_map(&String.split(&1, ","))
-    |> Enum.any?(fn candidate ->
-      candidate = candidate |> String.trim() |> String.trim_leading("W/")
-      candidate in [etag, "*"]
-    end)
+    |> Enum.map(&(&1 |> String.trim() |> String.trim_leading("W/")))
   end
 
   defp log_and_send_failure(conn, zoom, x, y, reason) do

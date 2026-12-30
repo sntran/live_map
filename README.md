@@ -350,7 +350,10 @@ coordinates, fetches only the MVT source fixed in the router configuration,
 and returns standalone SVG with `Cache-Control` and ETag validators. Gzip
 content negotiation is enabled by default, with `Vary: Accept-Encoding` and a
 representation-specific ETag; set `compress: false` when a reverse proxy should
-own compression instead. Above the source's `max_zoom`, the Plug fetches and
+own compression instead. The ETag comes from the data of the source, the
+configuration and the version of the renderer: for a client that has the tile
+(`If-None-Match`), the Plug gets the data of the source and answers `304` with
+no render. Above the source's `max_zoom`, the Plug fetches and
 crops the appropriate parent while styling labels for the requested display
 zoom. The optional Req dependency is required.
 

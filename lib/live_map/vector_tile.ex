@@ -28,19 +28,40 @@ defmodule LiveMap.VectorTile do
       raise ArgumentError, "LiveMap.VectorTile.render/5 requires an MVT tile source"
     end
 
+    with {:ok, data} <- fetch(source, zoom, x, y),
+         do: render_data(data, source, zoom, x, y, opts)
+  end
+
+  @doc false
+  # The first step of `render/5`: the data of the source tile of a display
+  # tile, with no gzip.
+  @spec fetch(Tile.source(), non_neg_integer(), coordinate(), coordinate()) ::
+          {:ok, binary()} | {:error, term()}
+  def fetch(source, zoom, x, y) do
+    {source_zoom, scale} = source_zoom(source, zoom)
+    source_tile = %{z: source_zoom, x: div(x, scale), y: div(y, scale)}
+
+    with {:ok, body} <- Tile.fetch_vector_tile(source, source_tile), do: MVT.gunzip(body)
+  end
+
+  @doc false
+  # The second step of `render/5`: the SVG of a display tile, from the data
+  # of its source tile.
+  @spec render_data(
+          binary(),
+          Tile.source(),
+          non_neg_integer(),
+          coordinate(),
+          coordinate(),
+          keyword()
+        ) :: {:ok, binary()} | {:error, term()}
+  def render_data(data, source, zoom, x, y, opts) do
+    {source_zoom, scale} = source_zoom(source, zoom)
+
     custom_css =
       Keyword.get_lazy(opts, :custom_css, fn ->
         Style.to_css(Keyword.get(opts, :styles, []), Keyword.get(opts, :base_style, "colorful"))
       end)
-
-    source_zoom = min(zoom, source.max_zoom || zoom)
-    overzoom_scale = 1 <<< (zoom - source_zoom)
-
-    source_tile = %{
-      z: source_zoom,
-      x: div(x, overzoom_scale),
-      y: div(y, overzoom_scale)
-    }
 
     id_prefix =
       Keyword.get_lazy(opts, :id_prefix, fn ->
@@ -52,9 +73,8 @@ defmodule LiveMap.VectorTile do
         "live-map-vector-tile-#{hash}"
       end)
 
-    with {:ok, body} <- Tile.fetch_vector_tile(source, source_tile),
-         {:ok, svg} <-
-           MVT.decode(body,
+    with {:ok, svg} <-
+           MVT.decode(data,
              id_prefix: id_prefix,
              custom_css: custom_css,
              zoom: zoom,
@@ -63,8 +83,32 @@ defmodule LiveMap.VectorTile do
              drop_hidden: source[:drop_hidden] == true
            ) do
       svg = svg |> Phoenix.HTML.Safe.to_iodata() |> IO.iodata_to_binary()
-      {:ok, put_overzoom_view_box(svg, x, y, overzoom_scale)}
+      {:ok, put_overzoom_view_box(svg, x, y, scale)}
     end
+  end
+
+  # The modules that make the SVG from the data of a tile.
+  @renderer [
+    LiveMap.MVT,
+    LiveMap.MVT.OpenMapTiles,
+    LiveMap.MVT.Protomaps,
+    LiveMap.MVT.Visibility,
+    __MODULE__
+  ]
+
+  @doc false
+  def renderer, do: @renderer
+
+  @doc false
+  # The version of the code of the renderer. With the same version, the same
+  # data and the same options, the SVG is the same.
+  @spec renderer_version() :: binary()
+  def renderer_version, do: Enum.map_join(@renderer, & &1.module_info(:md5))
+
+  # The zoom of the source tile, and the number of display tiles on its side.
+  defp source_zoom(source, zoom) do
+    source_zoom = min(zoom, source.max_zoom || zoom)
+    {source_zoom, 1 <<< (zoom - source_zoom)}
   end
 
   defp put_overzoom_view_box(svg, _x, _y, 1), do: svg

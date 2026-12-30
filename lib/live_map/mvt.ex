@@ -20,7 +20,7 @@ defmodule LiveMap.MVT do
   """
   @spec decode(binary(), keyword()) :: {:ok, Phoenix.HTML.safe()} | {:error, decode_error()}
   def decode(binary, opts \\ []) when is_binary(binary) do
-    with {:ok, normalized_binary} <- maybe_gunzip(binary),
+    with {:ok, normalized_binary} <- gunzip(binary),
          {:ok, layers} <- parse_tile(normalized_binary),
          {:ok, svg} <- render_svg(layers, normalized_binary, opts) do
       {:ok, Phoenix.HTML.raw(svg)}
@@ -31,13 +31,16 @@ defmodule LiveMap.MVT do
        {:decode_exception, Exception.message(error), Exception.format_stacktrace(__STACKTRACE__)}}
   end
 
-  defp maybe_gunzip(<<0x1F, 0x8B, 0x08, _rest::binary>> = compressed) do
+  @doc false
+  # The data of a tile, with no gzip.
+  @spec gunzip(binary()) :: {:ok, binary()} | {:error, :invalid_gzip}
+  def gunzip(<<0x1F, 0x8B, 0x08, _rest::binary>> = compressed) do
     {:ok, :zlib.gunzip(compressed)}
   rescue
     _error -> {:error, :invalid_gzip}
   end
 
-  defp maybe_gunzip(binary), do: {:ok, binary}
+  def gunzip(binary), do: {:ok, binary}
 
   defp parse_tile(binary) do
     with {:ok, fields} <- parse_message(binary) do

@@ -88,6 +88,135 @@ defmodule LiveMap.VectorTile.PlugTest do
     assert LiveMap.TestTileServer.request_count(server, "/0/0/0.mvt") == 7
   end
 
+  test "renders and compresses a tile only for a client that needs it", %{server: server} do
+    put_tile(server, "/0/0/0.mvt", 7)
+    config = config(server)
+
+    call = fn method, headers ->
+      calls(fn ->
+        headers
+        |> Enum.reduce(conn(method, "/0/0/0.svg"), fn {name, value}, conn ->
+          put_req_header(conn, name, value)
+        end)
+        |> VectorTilePlug.call(config)
+      end)
+    end
+
+    gzip = {"accept-encoding", "gzip"}
+
+    assert {plain, [:render]} = call.(:get, [])
+    assert {compressed, [:render, :gzip]} = call.(:get, [gzip])
+    assert {%{status: 200}, [:render]} = call.(:head, [gzip])
+
+    [plain_etag] = get_resp_header(plain, "etag")
+    [gzip_etag] = get_resp_header(compressed, "etag")
+
+    assert {%{status: 304}, []} = call.(:get, [{"if-none-match", plain_etag}])
+    assert {%{status: 304}, []} = call.(:get, [gzip, {"if-none-match", ~s("x", W/#{gzip_etag})}])
+    assert {%{status: 304}, []} = call.(:head, [{"if-none-match", plain_etag}])
+
+    # "*" is each tile that exists: only the render tells if there is one.
+    assert {%{status: 304}, [:render]} = call.(:get, [gzip, {"if-none-match", "*"}])
+  end
+
+  test "a failure has no headers of a tile, also with If-None-Match", %{server: server} do
+    LiveMap.TestTileServer.put_responses(server, "/0/0/0.mvt", [{200, [], "not an mvt"}])
+
+    conn =
+      conn(:get, "/0/0/0.svg")
+      |> put_req_header("accept-encoding", "gzip")
+      |> put_req_header("if-none-match", "*")
+      |> VectorTilePlug.call(config(server))
+
+    assert conn.status == 502
+    assert conn.resp_body == "failed to render vector tile"
+    assert get_resp_header(conn, "etag") == []
+    assert get_resp_header(conn, "content-encoding") == []
+    assert get_resp_header(conn, "cache-control") == ["no-store"]
+  end
+
+  test "the ETag changes with the data, the place, the source and the style", %{server: server} do
+    tile = shortbread_tile()
+    # A field that the reader does not know: the SVG is the same.
+    changed = tile <> <<9 * 8, 1>>
+
+    for path <- ["/0/0/0.mvt", "/1/0/0.mvt"],
+        do: LiveMap.TestTileServer.put_responses(server, path, List.duplicate({200, [], tile}, 9))
+
+    etag = fn config, path ->
+      conn = request(config, :get, path)
+      assert conn.status == 200
+      [etag] = get_resp_header(conn, "etag")
+      etag
+    end
+
+    config = config(server, source_max_zoom: 0)
+    first = etag.(config, "/0/0/0.svg")
+    assert etag.(config, "/0/0/0.svg") == first
+    assert etag.(config(server, source_max_zoom: 0), "/0/0/0.svg") == first
+
+    others = [
+      # The same data, in a different place of its source tile.
+      etag.(config, "/1/0/0.svg"),
+      etag.(config, "/1/1/0.svg"),
+      etag.(config(server, source_max_zoom: 1), "/0/0/0.svg"),
+      etag.(config(server, source_max_zoom: 0, base_style: "detailed"), "/0/0/0.svg")
+    ]
+
+    LiveMap.TestTileServer.put_responses(server, "/0/0/0.mvt", [
+      {200, [], changed},
+      {200, [], :zlib.gzip(tile)}
+    ])
+
+    others = [etag.(config, "/0/0/0.svg") | others]
+    assert length(Enum.uniq([first | others])) == 6
+
+    # The compression of the data by the source changes nothing.
+    assert etag.(config, "/0/0/0.svg") == first
+  end
+
+  test "the version of the renderer has all its modules" do
+    modules =
+      for module <- Application.spec(:live_map, :modules),
+          match?(["LiveMap", "MVT" | _], Module.split(module)),
+          do: module
+
+    assert modules != []
+    assert modules -- LiveMap.VectorTile.renderer() == []
+
+    assert byte_size(LiveMap.VectorTile.renderer_version()) ==
+             16 * length(LiveMap.VectorTile.renderer())
+  end
+
+  # The result of the function, and its calls of the renderer and of gzip in
+  # their order.
+  defp calls(function) do
+    functions = %{{LiveMap.MVT, :decode, 2} => :render, {:zlib, :gzip, 1} => :gzip}
+    for {name, _call} <- functions, do: :erlang.trace_pattern(name, true, [:global])
+
+    task =
+      Task.async(fn ->
+        receive do: (:start -> function.())
+      end)
+
+    :erlang.trace(task.pid, true, [:call, :arity])
+    send(task.pid, :start)
+    result = Task.await(task)
+    reference = :erlang.trace_delivered(task.pid)
+    assert_receive {:trace_delivered, _pid, ^reference}
+    for {name, _call} <- functions, do: :erlang.trace_pattern(name, false, [:global])
+
+    {result, traced_calls(functions)}
+  end
+
+  defp traced_calls(functions) do
+    receive do
+      {:trace, _pid, :call, name} -> [Map.fetch!(functions, name) | traced_calls(functions)]
+    after
+      0 -> []
+    end
+  end
+
   test "negotiates gzip quality values and can disable endpoint compression", %{server: server} do
     put_tile(server, "/0/0/0.mvt", 11)
     config = config(server)
