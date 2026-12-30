@@ -131,6 +131,57 @@ defmodule LiveMap.VectorTileTest do
     refute dropped =~ "<path"
   end
 
+  test "asks for the only compression that the reader knows", %{server: server} do
+    LiveMap.TestTileServer.put_responses(server, "/0/0/0.mvt", [
+      {200, [{"content-encoding", "gzip"}], :zlib.gzip(shortbread_tile())},
+      {200, [], shortbread_tile()}
+    ])
+
+    source = %{url: server.base_url <> "/{z}/{x}/{y}.mvt"}
+
+    for source <- [source, Map.put(source, :headers, [{"Accept-Encoding", "identity"}])],
+        do:
+          assert(
+            [%{state: "ready"}] = Tile.fetch_vector_layer([%{x: 0, y: 0, z: 0}], source).tiles
+          )
+
+    # The last request first: a header of the source stays.
+    assert server
+           |> LiveMap.TestTileServer.request_headers("/0/0/0.mvt")
+           |> Enum.map(&for {"accept-encoding", value} <- &1, do: value) == [
+             ["identity"],
+             ["gzip"]
+           ]
+  end
+
+  test "a tile with an unknown compression has a clear error", %{server: server} do
+    source = %{url: server.base_url <> "/{z}/{x}/{y}.mvt"}
+
+    for encoding <- ["br", "zstd", "GZIP, Br"] do
+      LiveMap.TestTileServer.put_responses(server, "/0/0/0.mvt", [
+        {200, [{"content-encoding", encoding}], <<27, 1, 2, 3>>}
+      ])
+
+      name = encoding |> String.downcase() |> String.split() |> List.last()
+
+      assert Tile.fetch_vector_tile(source, %{x: 0, y: 0, z: 0}) ==
+               {:error, {:unsupported_content_encoding, name}}
+    end
+  end
+
+  test "reads a tile with a wrong name of its compression", %{server: server} do
+    source = %{url: server.base_url <> "/{z}/{x}/{y}.mvt"}
+    tile = shortbread_tile()
+
+    for {encoding, body} <- [{"gzip", tile}, {"gzip,aws-chunked", :zlib.gzip(tile)}] do
+      LiveMap.TestTileServer.put_responses(server, "/0/0/0.mvt", [
+        {200, [{"content-encoding", encoding}], body}
+      ])
+
+      assert [%{state: "ready"}] = Tile.fetch_vector_layer([%{x: 0, y: 0, z: 0}], source).tiles
+    end
+  end
+
   test "renders transport placeholders when vector connections fail" do
     server = LiveMap.TestTileServer.start_link()
     url = server.base_url

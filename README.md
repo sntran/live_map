@@ -668,6 +668,10 @@ config :live_map, :tile_user_agent,
 
 Per-source headers are optional and are merged with that default.
 
+LiveMap asks for vector tiles with gzip or with no compression, also when the
+application has the packages `:brotli` or `:ezstd`. For a server that sends a
+different compression, the error is `:unsupported_content_encoding`.
+
 Live components publish each decoded vector source tile as soon as it is ready.
 The first render of a page, before the socket connects, downloads no vector
 tiles: it shows them as loading, and the render over the socket gets them.

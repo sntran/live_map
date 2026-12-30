@@ -676,10 +676,12 @@ defmodule LiveMap.Tile do
     {request, result}
   end
 
+  # The reader of the tiles knows gzip only. With `compressed: true`, Req also
+  # asks for brotli and zstd when the application has their packages.
   defp fetch_vector_body(url, headers) do
     options = [
-      headers: merge_default_headers(headers),
-      compressed: true,
+      headers: headers |> merge_default_headers() |> put_new_header("accept-encoding", "gzip"),
+      compressed: false,
       raw: true,
       decode_body: false,
       http_errors: :return,
@@ -688,7 +690,10 @@ defmodule LiveMap.Tile do
 
     case apply(@req_module, :get, [url, options]) do
       {:ok, %{status: status} = response} when status >= 200 and status < 300 ->
-        {:ok, normalize_response_body(Map.get(response, :body, ""))}
+        case unknown_encoding(response) do
+          nil -> {:ok, normalize_response_body(Map.get(response, :body, ""))}
+          encoding -> {:error, {:unsupported_content_encoding, encoding}}
+        end
 
       {:ok, %{status: status}} when is_integer(status) ->
         {:error, {:http_status, status}}
@@ -696,6 +701,17 @@ defmodule LiveMap.Tile do
       {:error, exception} ->
         {:error, normalize_req_error(exception)}
     end
+  end
+
+  # A server can send brotli or zstd also when the request accepts only gzip.
+  # The other names are not errors: some servers give a wrong name to data
+  # that the reader knows.
+  defp unknown_encoding(response) do
+    response.headers
+    |> Map.get("content-encoding", [])
+    |> Enum.flat_map(&String.split(&1, ","))
+    |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
+    |> Enum.find(&(&1 in ["br", "zstd"]))
   end
 
   defp prepare_vector_tile(display_tile, request) do
@@ -1012,14 +1028,14 @@ defmodule LiveMap.Tile do
   defp version_placeholder?(url), do: Regex.match?(~r/\{version\}|\$VERSION/, url)
 
   defp merge_default_headers(headers) do
-    if Enum.any?(headers, fn {name, _value} -> String.downcase(name) == "user-agent" end) do
-      headers
-    else
-      [
-        {"user-agent", Application.get_env(:live_map, :tile_user_agent, @default_user_agent)}
-        | headers
-      ]
-    end
+    user_agent = Application.get_env(:live_map, :tile_user_agent, @default_user_agent)
+    put_new_header(headers, "user-agent", user_agent)
+  end
+
+  defp put_new_header(headers, new_name, value) do
+    if Enum.any?(headers, fn {name, _value} -> String.downcase(name) == new_name end),
+      do: headers,
+      else: [{new_name, value} | headers]
   end
 
   defp normalize_response_body(body) when is_binary(body), do: body
